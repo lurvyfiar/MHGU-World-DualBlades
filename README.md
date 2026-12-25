@@ -11,6 +11,9 @@
 - **随时派生小陀螺突进**：收招或滑步末期按 `A` 可直接衔接鬼人突进连斩，内置跨风格动作 ID 自动学习与一键重置。
 - **世界风格鬼人耐力与鬼人槽续航**：支持在 Forge 菜单实时调节鬼人耐力消耗倍率（默认 `0.65x`）、鬼人强化槽衰减倍率（默认 `0.50x`）与鬼人槽命中获取倍率（默认 `1.25x`）。
 - **纯几何实时战斗 HUD**：左下角实时显示常态 / 鬼人化 / 鬼人强化状态、鬼人槽、耐力条与滑步无敌帧条。
+- **MHW 原包双刀音效（`arc/forge/world_db_audio.arc`）**：提取自 MHW 原包 7 个 Wwise `.nbnk`（63 条音轨），精选 10 条核心双刀战斗音效编码为 Switch DSPADPCM（独立 `SBKR/SRQR` 零冲突包），覆盖鬼人化进出、滑步、轻重斩、小陀螺与乱舞终结。
+- **原生红黑鬼人粒子特效（`arc/forge/world_db_fx.arc`）**：基于 MHGU 原生 `PEL/EFL/MOD/MRL/TEX` 自包含构建（63 条目、零外部依赖），重着色为深红/绯红/黑红鬼人风格，覆盖鬼人爆发、鬼人常驻脉冲、滑步气浪、小陀螺旋风与乱舞刀光，并附勇气双刀表面光效绯红改色。
+- **零冲突 MHW 动作重定向（`arc/forge/world_db_mot.arc`）**：通过 `0-mhgu-sdk` 实证 ABI（`ARV1` + `SPL1`）挂载独立 `LMT v67` 动作库至 `uPlayer` 自定义银行 `8..15`，并双向 Hook `mapMotionId`/`unmapMotionId`，落地经双骨架 Rest-Pose 校准（平均误差 `0.138°`）的 10 个核心《世界》双刀动作（鬼人反手俯身疾跑、鬼人低姿待机、三向鬼人滑步、鬼人进出、129 帧等长小陀螺，及可选体验的 269 帧新版鬼人乱舞）。
 
 ## 编译与部署
 
@@ -18,9 +21,18 @@
 # 仅构建到工程 release 目录
 .\tools\build_world_db_m1.ps1
 
-# 构建并部署到 D:\Games\V0.20.0\mods\MHGU_World_DualBlades
+# 构建并部署 .nro 与全部 3 份 .arc 到 D:\Games\V0.20.0\mods\MHGU_World_DualBlades
 .\tools\build_world_db_m1.ps1 -Deploy
+
+# 构建、部署并打包 release\MHGU_World_DualBlades_Latest.zip
+.\tools\build_world_db_m1.ps1 -Deploy -Package
 ```
+
+## M3 资产重构建脚本
+
+- 音频拆解与打包：`python tools/build_world_db_audio.py` → `release/MHGU_World_DualBlades/romfs/nativeNX/arc/forge/world_db_audio.arc`
+- 红黑特效打包：`python tools/build_world_db_fx.py` → `release/MHGU_World_DualBlades/romfs/nativeNX/arc/forge/world_db_fx.arc`
+- MHW `LMT95 → LMT67` 骨骼重定向与打包：`python tools/retarget_mhw_w02_lmt.py` → `release/MHGU_World_DualBlades/romfs/nativeNX/arc/forge/world_db_mot.arc`
 
 ## MHW 原包资产提取（M2 动作 / M3 视听 / 伤害数字）
 

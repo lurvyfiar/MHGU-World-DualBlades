@@ -31,12 +31,12 @@
   5. **风格范围隔离**：支持全部风格生效，或仅将工会风格（`style 0`）作为独立「世界风格」而不影响其他风格。
   6. **升级版纯几何 HUD**：实时显示常态/鬼人化/鬼人强化状态、鬼人槽、耐力条与滑步无敌帧条。
 - [x] 部署至 `D:\Games\V0.20.0\mods\MHGU_World_DualBlades` 并接入 `GUModManager`。
-- [ ] （可选扩展，已备好 MHW 原包提取管线 `tools/mhw_extract_helper.ps1`）从本地冰原原包 `hm/wp/wp02` 提取并向 `w11.lmt` 末尾追加《世界》原始动作重定向资产（反手俯身疾跑、新版鬼人乱舞、兵长斩等）。
+- [x] （可选扩展，已完成）编写 `tools/retarget_mhw_w02_lmt.py`，基于 MHW `f_body001_0000.mod3` 与 MHGU `f_body001.mod` 实测骨架 Rest-Pose 映射（折叠中间骨盆骨 `fn=13`、修正右腿偏置，同源基准平均误差 `0.138°`），将 `w02_00.lmt` 10 个核心双刀动作（鬼人反手俯身疾跑、低姿待机、三向滑步、进出鬼人、鬼人/强化小陀螺、269f 新版鬼人乱舞）重定向并重定时 `+0x34` 事件块，打包为 `arc/forge/world_db_mot.arc` 并经 `0-mhgu-sdk` `ARV1`/`SPL1` + 双向 `mapMotionId/unmapMotionId` 零冲突接入。
 
 ### M3（视听质感、伤害数字与拓展联调）
-- [ ] 从本地 MHW 原包提取双刀特效（`vfx/efx/wp/wp02`、`wp/sou`）并打包 `arc/forge/world_db_fx.arc`（红黑鬼人刀光 EFX）。
-- [ ] 从本地 MHW 原包 Wwise 音库提取双刀音效（`.nbnk`/`.npck` → `.wem` → `.wav` → `.mca`）并打包 `arc/forge/world_db_audio.arc`。
-- [ ] 扫描 `MonsterHunterWorld.exe` 伤害数字代码/RTTI（`tools/inspect_mhw_damage_code.py`）并提取 `ui/` 伤害数字美术贴图/布局（`.gui`/`.tex`/`.gfd`），结合 `iceborne_digits.ttf` 推进伤害数字系统移植。
-- [ ] 联调兵长斩（`Heavenly Blade Dance`）及 `wdb_shared_state` v2.0 跨插件联动。
+- [x] 基于 MHGU 原版 `w11.arc` 私有克隆并重着色为红黑鬼人风格（63 条目自包含零冲突），打包 `arc/forge/world_db_fx.arc`（`tools/build_world_db_fx.py`）并接入 `world_db_m1.nro` 战斗事件发射与 `SetRGB1/2` 绯红改色。
+- [x] 从本地 MHW 原包 7 个有效 Wwise `.nbnk` 拆解转码 63 条 `.wav`，精选 10 条双刀战斗音效编码为 Switch DSPADPCM + 独立 `SBKR/SRQR`，打包 `arc/forge/world_db_audio.arc`（`tools/build_world_db_audio.py`）并接入 `world_db_m1.nro` 实时触发。
+- [x] 扫描 `MonsterHunterWorld.exe` 伤害数字代码/RTTI（`tools/inspect_mhw_damage_code.py`）并提取 `ui/` 伤害数字美术贴图/布局（`.gui`/`.tex`/`.gfd`），产出规范 `docs/MHW_DAMAGE_NUMBERS_REPLICATION_SPEC.md` 并在独立插件 `src/frontend/damage_frontend.c` 完成冰原风格伤害数字移植。
+- [ ] （暂缓）联调兵长斩（`Heavenly Blade Dance`）及 `wdb_shared_state` v2.0 跨插件联动。
 
 > 详细提取清单、工具链与社区参考 Mod 见 `docs/MHW_ASSET_EXTRACTION_AND_REFS.md`。
