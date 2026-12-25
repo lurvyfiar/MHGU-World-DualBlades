@@ -1103,10 +1103,10 @@ static void wdb_m3_combat_tick(void *pl, uint16_t grp, uint16_t act, uint32_t ac
         float anim_f   = get_anim_frame(pl);
 
         if (is_known_rush_action(grp, act)) {
-            if (act_frames == 10u && g_av_sub_stage < 1u) {
+            if (anim_f >= 20.0f && g_av_sub_stage < 1u) {
                 g_av_sub_stage = 1u;
                 wdb_fx_emit(pl, WDB_FX_EVT_SPIN_RUSH_SPARKS);
-            } else if (act_frames == 22u && g_av_sub_stage < 2u) {
+            } else if (anim_f >= 40.0f && g_av_sub_stage < 2u) {
                 g_av_sub_stage = 2u;
                 wdb_fx_emit(pl, WDB_FX_EVT_SPIN_RUSH_VORTEX);
                 wdb_audio_play(pl, WDB_SFX_SLASH_LIGHT_ALT);

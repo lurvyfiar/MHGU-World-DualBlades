@@ -106,18 +106,18 @@ class ClipSpec:
 # Curated, empirically-verified MHW World Dual Blades signature clips
 SELECTED_CLIPS: List[ClipSpec] = [
     ClipSpec(1,  "WDB_MOT_DEMON_RUN_LOOP",        29,   4,   "MHW Demon Mode Naruto Run Cycle (pitch 75.4 deg, hands swept back)"),
-    ClipSpec(2,  "WDB_MOT_DEMON_DASH_FWD",        20,   20,  "MHW Demon Dash Forward (37f, peak 18.1 cm/f)", ch0_move_frame=16),
-    ClipSpec(3,  "WDB_MOT_DEMON_DASH_LEFT",       21,   21,  "MHW Demon Dash Left (37f, +X 200 cm)", ch0_move_frame=16),
-    ClipSpec(4,  "WDB_MOT_DEMON_DASH_RIGHT",      22,   22,  "MHW Demon Dash Right (37f, -X 197 cm)", ch0_move_frame=16),
-    ClipSpec(5,  "WDB_MOT_DEMON_FLURRY_RUSH",     121,  121, "MHW Demon Flurry Rush / Spin-to-Win (129f, 699 deg spin, Demon end)"),
-    ClipSpec(6,  "WDB_MOT_ARCHDEMON_FLURRY_RUSH", 118,  121, "MHW Archdemon Flurry Rush (129f, 680 deg spin, Normal end)"),
-    ClipSpec(7,  "WDB_MOT_DEMON_DANCE",           111,  111, "MHW New Demon Blade Dance (269f, 978 deg spin, +123 cm advance)", ch0_move_frame=221),
+    ClipSpec(2,  "WDB_MOT_DEMON_DASH_FWD",        20,   20,  "MHW Demon Dash Forward (37f, peak 18.1 cm/f)", ch0_move_frame=17),
+    ClipSpec(3,  "WDB_MOT_DEMON_DASH_LEFT",       21,   21,  "MHW Demon Dash Left (37f, +X 200 cm)", ch0_move_frame=17),
+    ClipSpec(4,  "WDB_MOT_DEMON_DASH_RIGHT",      22,   22,  "MHW Demon Dash Right (37f, -X 197 cm)", ch0_move_frame=17),
+    ClipSpec(5,  "WDB_MOT_DEMON_FLURRY_RUSH",     121,  121, "MHW Demon Flurry Rush / Spin-to-Win (129f, 699 deg spin, Demon end)", ch0_move_frame=56),
+    ClipSpec(6,  "WDB_MOT_ARCHDEMON_FLURRY_RUSH", 118,  121, "MHW Archdemon Flurry Rush (129f, 680 deg spin, Normal end)", ch0_move_frame=56),
+    ClipSpec(7,  "WDB_MOT_DEMON_DANCE",           111,  111, "MHW New Demon Blade Dance (269f, 978 deg spin, +123 cm advance)", ch0_move_frame=218),
     ClipSpec(8,  "WDB_MOT_DEMON_IDLE_LOOP",       301,  26,  "MHW Crouched Demon Mode Idle Loop (123f, hipY 75.6 cm)"),
     ClipSpec(9,  "WDB_MOT_DEMON_ENTER",           18,   18,  "MHW Enter Demon Mode (70f)"),
     ClipSpec(10, "WDB_MOT_DEMON_EXIT",            23,   19,  "MHW Exit Demon Mode (51f)"),
-    ClipSpec(11, "WDB_MOT_DEMON_FANGS",           123,  118, "MHW Demon Fangs / X1 (70f, cancel@25, freeMove@60)", ch0_move_frame=60),
-    ClipSpec(12, "WDB_MOT_TWOFOLD_SLASH",         114,  118, "MHW Twofold Demon Slash / X2 (74f, cancel@28, freeMove@60)", ch0_move_frame=60),
-    ClipSpec(13, "WDB_MOT_SIXFOLD_SLASH",         129,  114, "MHW Sixfold Demon Slash / X3 (163f, cancel@94, freeMove@145)", ch0_move_frame=145),
+    ClipSpec(11, "WDB_MOT_DEMON_FANGS",           123,  118, "MHW Demon Fangs / X1 (70f, cancel@20, freeMove@32)", ch0_move_frame=32),
+    ClipSpec(12, "WDB_MOT_TWOFOLD_SLASH",         114,  118, "MHW Twofold Demon Slash / X2 (74f, cancel@23, freeMove@36)", ch0_move_frame=36),
+    ClipSpec(13, "WDB_MOT_SIXFOLD_SLASH",         129,  114, "MHW Sixfold Demon Slash / X3 (163f, cancel@84, freeMove@96)", ch0_move_frame=96),
 ]
 
 
