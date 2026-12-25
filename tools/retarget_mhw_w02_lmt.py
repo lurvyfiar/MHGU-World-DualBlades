@@ -37,6 +37,9 @@ DEFAULT_MHGU_W11_ARC = Path(r"d:\Games\V0.20.0\runtime\data\romfs\nativeNX\arc\p
 DEFAULT_OUT_ARC = Path(
     r"d:\Games\mhgu_mod_dev\world_db_m1\release\MHGU_World_DualBlades\romfs\nativeNX\arc\forge\world_db_mot.arc"
 )
+DEFAULT_OUT_WPOSE_H = Path(
+    r"d:\Games\mhgu_mod_dev\world_db_m1\src\world_db_weapon_pose.h"
+)
 
 # MHGU ARC / LMT constants
 ARC_MAGIC = b"ARC\x00"
@@ -97,20 +100,24 @@ class ClipSpec:
     mhw_slot: int
     w11_event_donor: int
     description: str
+    ch0_move_frame: Optional[int] = None
 
 
 # Curated, empirically-verified MHW World Dual Blades signature clips
 SELECTED_CLIPS: List[ClipSpec] = [
     ClipSpec(1,  "WDB_MOT_DEMON_RUN_LOOP",        29,   4,   "MHW Demon Mode Naruto Run Cycle (pitch 75.4 deg, hands swept back)"),
-    ClipSpec(2,  "WDB_MOT_DEMON_DASH_FWD",        20,   20,  "MHW Demon Dash Forward (37f, peak 18.1 cm/f)"),
-    ClipSpec(3,  "WDB_MOT_DEMON_DASH_LEFT",       21,   21,  "MHW Demon Dash Left (37f, +X 200 cm)"),
-    ClipSpec(4,  "WDB_MOT_DEMON_DASH_RIGHT",      22,   22,  "MHW Demon Dash Right (37f, -X 197 cm)"),
+    ClipSpec(2,  "WDB_MOT_DEMON_DASH_FWD",        20,   20,  "MHW Demon Dash Forward (37f, peak 18.1 cm/f)", ch0_move_frame=16),
+    ClipSpec(3,  "WDB_MOT_DEMON_DASH_LEFT",       21,   21,  "MHW Demon Dash Left (37f, +X 200 cm)", ch0_move_frame=16),
+    ClipSpec(4,  "WDB_MOT_DEMON_DASH_RIGHT",      22,   22,  "MHW Demon Dash Right (37f, -X 197 cm)", ch0_move_frame=16),
     ClipSpec(5,  "WDB_MOT_DEMON_FLURRY_RUSH",     121,  121, "MHW Demon Flurry Rush / Spin-to-Win (129f, 699 deg spin, Demon end)"),
     ClipSpec(6,  "WDB_MOT_ARCHDEMON_FLURRY_RUSH", 118,  121, "MHW Archdemon Flurry Rush (129f, 680 deg spin, Normal end)"),
-    ClipSpec(7,  "WDB_MOT_DEMON_DANCE",           111,  111, "MHW New Demon Blade Dance (269f, 978 deg spin, +123 cm advance)"),
+    ClipSpec(7,  "WDB_MOT_DEMON_DANCE",           111,  111, "MHW New Demon Blade Dance (269f, 978 deg spin, +123 cm advance)", ch0_move_frame=221),
     ClipSpec(8,  "WDB_MOT_DEMON_IDLE_LOOP",       301,  26,  "MHW Crouched Demon Mode Idle Loop (123f, hipY 75.6 cm)"),
     ClipSpec(9,  "WDB_MOT_DEMON_ENTER",           18,   18,  "MHW Enter Demon Mode (70f)"),
     ClipSpec(10, "WDB_MOT_DEMON_EXIT",            23,   19,  "MHW Exit Demon Mode (51f)"),
+    ClipSpec(11, "WDB_MOT_DEMON_FANGS",           123,  118, "MHW Demon Fangs / X1 (70f, cancel@25, freeMove@60)", ch0_move_frame=60),
+    ClipSpec(12, "WDB_MOT_TWOFOLD_SLASH",         114,  118, "MHW Twofold Demon Slash / X2 (74f, cancel@28, freeMove@60)", ch0_move_frame=60),
+    ClipSpec(13, "WDB_MOT_SIXFOLD_SLASH",         129,  114, "MHW Sixfold Demon Slash / X3 (163f, cancel@94, freeMove@145)", ch0_move_frame=145),
 ]
 
 
@@ -588,6 +595,9 @@ class RetargetedClip:
     root_positions: List[Tuple[float, float, float]]               # bone=255 usage=4
     max_step_deg: float
     loop_err_deg: float
+    ch0_move_frame: Optional[int] = None
+    weapon_delta_l: Optional[List[Tuple[float, float, float, float]]] = None
+    weapon_delta_r: Optional[List[Tuple[float, float, float, float]]] = None
 
 
 def _mhw_world_rot(
@@ -691,6 +701,26 @@ def retarget_clip(
         root_positions.append(pr)
 
     loop_err_deg = max(q_angle_deg(rotations[b][0], rotations[b][-1]) for b in mhgu_bones)
+    # Compute exact weapon-grip delta quaternions in MHGU hand-local frame:
+    #   D_h = inv(R_rest_mhgu[h]) * R_rest_mhw[h]
+    #   Q_delta_gu_hand(f) = D_h * Q_mhw_wep(f) * inv(D_h)
+    def compute_weapon_deltas(hand_fn: int, mhw_wep_fn: int) -> List[Tuple[float, float, float, float]]:
+        d_h = q_norm(q_mul(q_inv(mhgu_skel.rest_world_q.get(hand_fn, IDENT_Q)),
+                           mhw_skel.rest_world_q.get(hand_fn, IDENT_Q)))
+        d_h_inv = q_inv(d_h)
+        src_list = mhw_clip.rot.get(mhw_wep_fn)
+        out_q: List[Tuple[float, float, float, float]] = []
+        for f in range(fc):
+            qw = src_list[f] if (src_list is not None and f < len(src_list)) else IDENT_Q
+            qd = q_norm(q_mul(q_mul(d_h, qw), d_h_inv))
+            if out_q and q_dot(out_q[-1], qd) < 0.0:
+                qd = (-qd[0], -qd[1], -qd[2], -qd[3])
+            out_q.append(qd)
+        return out_q
+
+    wep_l = compute_weapon_deltas(8, 30)
+    wep_r = compute_weapon_deltas(12, 47)
+
     return RetargetedClip(
         out_slot=spec.out_slot,
         enum_name=spec.enum_name,
@@ -703,6 +733,9 @@ def retarget_clip(
         root_positions=root_positions,
         max_step_deg=max_step_deg,
         loop_err_deg=loop_err_deg,
+        ch0_move_frame=spec.ch0_move_frame,
+        weapon_delta_l=wep_l,
+        weapon_delta_r=wep_r,
     )
 
 
@@ -793,7 +826,9 @@ def retime_event_entries(entries: List[Tuple[int, int]], src_fc: int, dst_fc: in
     return scaled
 
 
-def extract_and_retime_event_block(w11_buf: bytes, donor_slot: int, dst_fc: int) -> Tuple[bytes, List[List[Tuple[int, int]]]]:
+def extract_and_retime_event_block(
+    w11_buf: bytes, donor_slot: int, dst_fc: int, ch0_move_frame: Optional[int] = None
+) -> Tuple[bytes, List[List[Tuple[int, int]]]]:
     """Read +0x34 event block (0x120 B) and 4 channel entry arrays from vanilla w11.lmt and retime to dst_fc."""
     mo = struct.unpack_from("<I", w11_buf, 8 + 4 * donor_slot)[0]
     if mo == 0:
@@ -804,10 +839,14 @@ def extract_and_retime_event_block(w11_buf: bytes, donor_slot: int, dst_fc: int)
         raise ValueError(f"Donor w11 slot {donor_slot} missing valid event block")
     ev_hdr = bytes(w11_buf[ev_off:ev_off + 0x120])
     channels: List[List[Tuple[int, int]]] = []
-    for rel in EVENT_SLOT_OFFSETS:
+    for ch_idx, rel in enumerate(EVENT_SLOT_OFFSETS):
         cnt, arr_off = struct.unpack_from("<II", w11_buf, ev_off + rel)
         ents = [struct.unpack_from("<II", w11_buf, arr_off + k * 8) for k in range(cnt)] if cnt > 0 else []
-        channels.append(retime_event_entries(ents, src_fc, dst_fc))
+        if ch_idx == 0 and ch0_move_frame is not None and dst_fc >= 4:
+            mf = max(1, min(dst_fc - 2, ch0_move_frame))
+            channels.append([(0x3, mf), (0x7, dst_fc - 1 - mf), (0x0, 1)])
+        else:
+            channels.append(retime_event_entries(ents, src_fc, dst_fc))
     return ev_hdr, channels
 
 
@@ -880,7 +919,7 @@ def build_mhgu_lmt67(clips: Sequence[RetargetedClip], w11_buf: bytes, slot_count
                 raise ValueError(f"Unexpected track layout entry {(bone, usage)}")
 
         # Copy and retime +0x34 4-channel frame event block
-        ev_hdr, channels = extract_and_retime_event_block(w11_buf, clip.w11_donor, fc)
+        ev_hdr, channels = extract_and_retime_event_block(w11_buf, clip.w11_donor, fc, clip.ch0_move_frame)
         ev_off = alloc(0x120, 16)
         out[ev_off:ev_off + 0x120] = ev_hdr
         for rel, ents in zip(EVENT_SLOT_OFFSETS, channels):
@@ -954,6 +993,159 @@ def verify_roundtrip_lmt67(lmt_bytes: bytes, clips: Sequence[RetargetedClip]) ->
     }
 
 
+def generate_weapon_pose_header(
+    clips: Sequence[RetargetedClip],
+    mhw_skel: SkeletonData,
+    mhgu_skel: SkeletonData,
+    out_path: Path,
+    slot_count: int = OUT_SLOT_COUNT,
+) -> None:
+    """Export compact hand-local weapon orientation deltas (from MHW bone 30/47) to a C99 header."""
+    d_l = q_norm(q_mul(q_inv(mhgu_skel.rest_world_q.get(8, IDENT_Q)), mhw_skel.rest_world_q.get(8, IDENT_Q)))
+    d_r = q_norm(q_mul(q_inv(mhgu_skel.rest_world_q.get(12, IDENT_Q)), mhw_skel.rest_world_q.get(12, IDENT_Q)))
+
+    anim_pool: List[Tuple[float, float, float, float]] = []
+    table: List[List[Tuple[int, int, int, Tuple[float, float, float, float]]]] = [
+        [(0, 0, 0, IDENT_Q), (0, 0, 0, IDENT_Q)] for _ in range(slot_count)
+    ]
+
+    summary_lines: List[str] = []
+    for clip in clips:
+        for hand_idx, qlist in enumerate((clip.weapon_delta_l, clip.weapon_delta_r)):
+            if not qlist:
+                continue
+            max_from_id = max(q_angle_deg(q, IDENT_Q) for q in qlist)
+            max_from_q0 = max(q_angle_deg(q, qlist[0]) for q in qlist)
+            if max_from_id < 1.0:
+                table[clip.out_slot][hand_idx] = (0, 0, 0, IDENT_Q)
+                mode_s = "NONE"
+            elif max_from_q0 < 1.0:
+                table[clip.out_slot][hand_idx] = (1, 0, 1, qlist[0])
+                mode_s = f"CONST({qlist[0][0]:+.3f},{qlist[0][1]:+.3f},{qlist[0][2]:+.3f},{qlist[0][3]:+.3f})"
+            else:
+                off = len(anim_pool)
+                anim_pool.extend(qlist)
+                table[clip.out_slot][hand_idx] = (2, off, len(qlist), qlist[0])
+                mode_s = f"ANIM(off={off},n={len(qlist)},maxId={max_from_id:.1f}deg)"
+            side = "L(b30->8)" if hand_idx == 0 else "R(b47->12)"
+            summary_lines.append(f" *   slot {clip.out_slot:2d} {clip.enum_name:28s} {side}: {mode_s}")
+
+    lines: List[str] = [
+        "#pragma once",
+        "/*",
+        " * ============================================================================",
+        " * AUTO-GENERATED by tools/retarget_mhw_w02_lmt.py — DO NOT EDIT BY HAND",
+        " * MHW bone 30 (L_Weapon) & bone 47 (R_Weapon) -> MHGU Hand-Local Grip Deltas",
+        f" *   D_left(bone 8)   = ({d_l[0]:+.6f}, {d_l[1]:+.6f}, {d_l[2]:+.6f}, {d_l[3]:+.6f})",
+        f" *   D_right(bone 12) = ({d_r[0]:+.6f}, {d_r[1]:+.6f}, {d_r[2]:+.6f}, {d_r[3]:+.6f})",
+        " * Slot summary:",
+        *summary_lines,
+        " * ============================================================================",
+        " */",
+        "",
+        "#include <stdint.h>",
+        "#include <stdbool.h>",
+        "",
+        "#define WDB_WPOSE_NONE   0u",
+        "#define WDB_WPOSE_CONST  1u",
+        "#define WDB_WPOSE_ANIM   2u",
+        f"#define WDB_WPOSE_SLOTS  {slot_count}u",
+        "",
+        "typedef struct WdbWeaponPoseTrack {",
+        "    uint8_t  mode;",
+        "    uint8_t  _pad;",
+        "    uint16_t offset;",
+        "    uint16_t count;",
+        "    uint16_t _pad2;",
+        "    float    const_q[4]; /* (x, y, z, w) */",
+        "} WdbWeaponPoseTrack;",
+        "",
+    ]
+
+    if anim_pool:
+        lines.append(f"static const float k_wdb_wpose_pool[{len(anim_pool)}][4] = {{")
+        for q in anim_pool:
+            lines.append(f"    {{ {q[0]:+.7f}f, {q[1]:+.7f}f, {q[2]:+.7f}f, {q[3]:+.7f}f }},")
+        lines.append("};")
+    else:
+        lines.append("static const float k_wdb_wpose_pool[1][4] = { { 0.0f, 0.0f, 0.0f, 1.0f } };")
+    lines.append("")
+    lines.append("static const WdbWeaponPoseTrack k_wdb_wpose_table[WDB_WPOSE_SLOTS][2] = {")
+    for s in range(slot_count):
+        e0 = table[s][0]
+        e1 = table[s][1]
+        lines.append(
+            f"    {{ /* slot {s:2d} */ "
+            f"{{ {e0[0]}u, 0u, {e0[1]}u, {e0[2]}u, 0u, {{ {e0[3][0]:+.7f}f, {e0[3][1]:+.7f}f, {e0[3][2]:+.7f}f, {e0[3][3]:+.7f}f }} }}, "
+            f"{{ {e1[0]}u, 0u, {e1[1]}u, {e1[2]}u, 0u, {{ {e1[3][0]:+.7f}f, {e1[3][1]:+.7f}f, {e1[3][2]:+.7f}f, {e1[3][3]:+.7f}f }} }} }},"
+        )
+    lines.extend([
+        "};",
+        "",
+        "/* Freestanding inverse sqrt (Newton-Raphson) */",
+        "static inline float wdb_q_inv_sqrt(float x) {",
+        "    if (!(x > 1e-12f)) return 1.0f;",
+        "    union { float f; uint32_t u; } v;",
+        "    v.f = x;",
+        "    v.u = 0x5F3759DFu - (v.u >> 1);",
+        "    float y = v.f;",
+        "    y = y * (1.5f - 0.5f * x * y * y);",
+        "    y = y * (1.5f - 0.5f * x * y * y);",
+        "    return y;",
+        "}",
+        "",
+        "static inline void wdb_q_mul_norm(const float a[4], const float b[4], float out[4]) {",
+        "    float rx = a[3]*b[0] + a[0]*b[3] + a[1]*b[2] - a[2]*b[1];",
+        "    float ry = a[3]*b[1] - a[0]*b[2] + a[1]*b[3] + a[2]*b[0];",
+        "    float rz = a[3]*b[2] + a[0]*b[1] - a[1]*b[0] + a[2]*b[3];",
+        "    float rw = a[3]*b[3] - a[0]*b[0] - a[1]*b[1] - a[2]*b[2];",
+        "    float inv = wdb_q_inv_sqrt(rx*rx + ry*ry + rz*rz + rw*rw);",
+        "    out[0] = rx * inv;",
+        "    out[1] = ry * inv;",
+        "    out[2] = rz * inv;",
+        "    out[3] = rw * inv;",
+        "}",
+        "",
+        "/* Returns true if a non-identity grip delta applies for (slot, is_right, anim_frame). */",
+        "static inline bool wdb_sample_weapon_pose_delta(uint32_t slot, uint32_t is_right, float anim_frame, float out_q[4]) {",
+        "    if (slot >= WDB_WPOSE_SLOTS || is_right > 1u) return false;",
+        "    const WdbWeaponPoseTrack *tr = &k_wdb_wpose_table[slot][is_right];",
+        "    if (tr->mode == WDB_WPOSE_NONE) return false;",
+        "    if (tr->mode == WDB_WPOSE_CONST) {",
+        "        out_q[0] = tr->const_q[0]; out_q[1] = tr->const_q[1];",
+        "        out_q[2] = tr->const_q[2]; out_q[3] = tr->const_q[3];",
+        "        return true;",
+        "    }",
+        "    if (tr->count == 0u) return false;",
+        "    float f = (anim_frame < 0.0f) ? 0.0f : anim_frame;",
+        "    uint32_t last = (uint32_t)tr->count - 1u;",
+        "    uint32_t i0 = (uint32_t)f;",
+        "    if (i0 >= last) {",
+        "        const float *q = k_wdb_wpose_pool[(uint32_t)tr->offset + last];",
+        "        out_q[0] = q[0]; out_q[1] = q[1]; out_q[2] = q[2]; out_q[3] = q[3];",
+        "        return true;",
+        "    }",
+        "    float t = f - (float)i0;",
+        "    const float *q0 = k_wdb_wpose_pool[(uint32_t)tr->offset + i0];",
+        "    const float *q1 = k_wdb_wpose_pool[(uint32_t)tr->offset + i0 + 1u];",
+        "    float dot = q0[0]*q1[0] + q0[1]*q1[1] + q0[2]*q1[2] + q0[3]*q1[3];",
+        "    float s1 = (dot < 0.0f) ? -t : t;",
+        "    float s0 = 1.0f - t;",
+        "    float x = q0[0]*s0 + q1[0]*s1;",
+        "    float y = q0[1]*s0 + q1[1]*s1;",
+        "    float z = q0[2]*s0 + q1[2]*s1;",
+        "    float w = q0[3]*s0 + q1[3]*s1;",
+        "    float inv = wdb_q_inv_sqrt(x*x + y*y + z*z + w*w);",
+        "    out_q[0] = x * inv; out_q[1] = y * inv; out_q[2] = z * inv; out_q[3] = w * inv;",
+        "    return true;",
+        "}",
+        "",
+    ])
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Retarget MHW w02_00.lmt (v95) to MHGU LMT67 and pack world_db_mot.arc")
     ap.add_argument("--mhw-lmt", type=Path, default=DEFAULT_MHW_LMT)
@@ -961,6 +1153,7 @@ def main() -> int:
     ap.add_argument("--mhgu-body-arc", type=Path, default=DEFAULT_MHGU_BODY_ARC)
     ap.add_argument("--mhgu-w11-arc", type=Path, default=DEFAULT_MHGU_W11_ARC)
     ap.add_argument("--out-arc", type=Path, default=DEFAULT_OUT_ARC)
+    ap.add_argument("--out-wpose-h", type=Path, default=DEFAULT_OUT_WPOSE_H)
     ap.add_argument("--dump-lmt", type=Path, default=None, help="Optional raw LMT67 output path for lmt.mjs inspection")
     ap.add_argument("--json-report", type=Path, default=None, help="Optional JSON metrics report path")
     args = ap.parse_args()
@@ -1011,7 +1204,7 @@ def main() -> int:
         args.dump_lmt.write_bytes(lmt67_bytes)
         print(f"      Dumped raw LMT67 -> {args.dump_lmt}")
 
-    print(f"[5/5] Packing ARC v17 -> {args.out_arc} ...")
+    print(f"[5/5] Packing ARC v17 -> {args.out_arc} & exporting weapon pose header -> {args.out_wpose_h} ...")
     arc_bytes = pack_arc_v17([(LMT_ENTRY_PATH, LMT_TYPE_HASH, lmt67_bytes)])
     args.out_arc.parent.mkdir(parents=True, exist_ok=True)
     args.out_arc.write_bytes(arc_bytes)
@@ -1020,6 +1213,9 @@ def main() -> int:
     if back != lmt67_bytes:
         raise RuntimeError("ARC self-check failed: inflated payload mismatch")
     print(f"      Wrote {args.out_arc} ({len(arc_bytes)} B, entry='{LMT_ENTRY_PATH}', hash={LMT_TYPE_HASH:#010x})")
+
+    generate_weapon_pose_header(retargeted, mhw_skel, mhgu_skel, args.out_wpose_h, OUT_SLOT_COUNT)
+    print(f"      Wrote {args.out_wpose_h} ({args.out_wpose_h.stat().st_size} B)")
 
     if args.json_report:
         report = {

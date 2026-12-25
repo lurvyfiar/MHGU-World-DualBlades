@@ -130,7 +130,7 @@ static inline uint16_t wdb_make_motion_id(uint32_t bank, uint32_t slot) {
 
 /* --------------------------------------------------------------------------
  * 5. Retargeted MHW w02_00.lmt -> MHGU LMT67 Motion Slot Catalog
- *    (Slot 0 reserved NULL; slots 1..10 populated in player\mot\world_db\0)
+ *    (Slot 0 reserved NULL; slots 1..13 populated in player\mot\world_db\0)
  * -------------------------------------------------------------------------- */
 typedef enum WdbMotSlot {
     WDB_MOT_NONE                  = 0,
@@ -144,7 +144,10 @@ typedef enum WdbMotSlot {
     WDB_MOT_DEMON_IDLE_LOOP       = 8,  /* MHW[301] 123f lp=0  Crouched Demon Idle Loop */
     WDB_MOT_DEMON_ENTER           = 9,  /* MHW[18]  70f lp=-1 Enter Demon Mode */
     WDB_MOT_DEMON_EXIT            = 10, /* MHW[23]  51f lp=-1 Exit Demon Mode */
-    WDB_MOT_COUNT                 = 11
+    WDB_MOT_DEMON_FANGS           = 11, /* MHW[123] 70f lp=-1 Demon Fangs / X1 (cancel@25, freeMove@60) */
+    WDB_MOT_TWOFOLD_SLASH         = 12, /* MHW[114] 74f lp=-1 Twofold Demon Slash / X2 (cancel@28, freeMove@60) */
+    WDB_MOT_SIXFOLD_SLASH         = 13, /* MHW[129] 163f lp=-1 Sixfold Demon Slash / X3 (cancel@94, freeMove@145) */
+    WDB_MOT_COUNT                 = 14
 } WdbMotSlot;
 
 typedef struct WdbMotMeta {
@@ -170,7 +173,10 @@ static const WdbMotMeta k_wdb_mot_meta[WDB_MOT_COUNT] __attribute__((unused)) = 
     { WDB_MOT_DEMON_DANCE,           111u, 111u, 269u,-1,   -5.40f, 122.87f, 77.44f, 77.44f },
     { WDB_MOT_DEMON_IDLE_LOOP,       301u, 26u,  123u, 0,    0.00f,   0.00f, 74.28f, 74.28f },
     { WDB_MOT_DEMON_ENTER,           18u,  18u,  70u, -1,    2.57f,   3.15f, 89.25f, 77.43f },
-    { WDB_MOT_DEMON_EXIT,            23u,  19u,  51u, -1,   -0.13f,  -0.77f, 90.51f, 89.42f }
+    { WDB_MOT_DEMON_EXIT,            23u,  19u,  51u, -1,   -0.13f,  -0.77f, 90.51f, 89.42f },
+    { WDB_MOT_DEMON_FANGS,           123u, 118u, 70u, -1,    0.00f,  -4.00f, 77.44f, 77.44f },
+    { WDB_MOT_TWOFOLD_SLASH,         114u, 118u, 74u, -1,    0.00f,  10.20f, 77.44f, 77.44f },
+    { WDB_MOT_SIXFOLD_SLASH,         129u, 114u, 163u,-1,    0.00f,  17.30f, 77.44f, 77.44f }
 };
 
 #ifdef __cplusplus

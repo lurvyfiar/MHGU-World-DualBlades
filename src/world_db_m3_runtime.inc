@@ -25,6 +25,27 @@
 #define OP0_UNMAP_MOTION_ID     0xE30F0FFFu /* movw r0, #0xFFFF */
 #define OP1_UNMAP_MOTION_ID     0xE1510000u /* cmp  r1, r0 */
 
+/* Verified Weapon Placement Sub / PMA Tick / Hitbox Spawn / Attack Reach Hooks */
+#define VA_WEP_PLACEMENT_SUB    0x005078B8u /* u32(uPlWeapon*, u32 owner, u32 role, u32 flags) */
+#define OP0_WEP_PLACEMENT_SUB   0xE92D4BF0u
+#define OP1_WEP_PLACEMENT_SUB   0xE28DB018u
+
+#define VA_PMA_TICK             0x004B7ED8u /* u32(uPlayer*, u32 notify_mask) */
+#define OP0_PMA_TICK            0xE92D4FF0u
+#define OP1_PMA_TICK            0xE24DD024u
+
+#define VA_SPAWN_HIT            0x004B7240u /* void(uPlayer*, u32 slot_idx, i32 hit_id, u32 type_idx) */
+#define OP0_SPAWN_HIT           0xE92D41F0u
+#define OP1_SPAWN_HIT           0xE24DD010u
+
+#define VA_BUILD_HITBOX         0x0036B9C0u /* aapcs-vfp u32(r0, owner, desc44, out_ctx, cat_sp0, scale_s0) */
+#define OP0_BUILD_HITBOX        0xE92D4C10u
+#define OP1_BUILD_HITBOX        0xE28DB008u
+
+#define UPL_CUR_MOTION_ID       0x04B4u     /* uint16_t: active packed (bank<<8)|slot */
+#define UPL_CUR_MOTION_FRAME    0x0500u     /* float: active cMotion frame */
+#define UPL_FLURRY_SUPERARMOR   0x2830u     /* float: Blade Dance super-armor max frame threshold */
+
 /* Original w11 decimal motion IDs (5000 + w11.lmt slot) */
 #define W11_DEC_MOT_RUN         5004u /* w11[4]   47f lp=0  */
 #define W11_DEC_MOT_DEMON_ON    5018u /* w11[18]  75f       */
@@ -34,6 +55,9 @@
 #define W11_DEC_MOT_DASH_R      5022u /* w11[22]  37f       */
 #define W11_DEC_MOT_DEMON_IDLE  5026u /* w11[26]  31f lp=0  */
 #define W11_DEC_MOT_DANCE       5111u /* w11[111] 183f      */
+#define W11_DEC_MOT_DEMON_X2    5114u /* w11[114] 173f (act 0x17) */
+#define W11_DEC_MOT_DEMON_X1ALT 5115u /* w11[115] 9f   (act 0x1E phase 1) */
+#define W11_DEC_MOT_DEMON_X1    5118u /* w11[118] 125f (act 0x16) */
 #define W11_DEC_MOT_SPIN_RUSH   5121u /* w11[121] 129f      */
 
 /* ============================================================================
@@ -605,6 +629,15 @@ static uint32_t wdb_pick_retargeted_slot(void *pl, uint32_t dec_motion) {
     case W11_DEC_MOT_DANCE:
         if (!g_cfg_m3_mot_dance_on) return 0u;
         return demon ? (uint32_t)WDB_MOT_DEMON_DANCE : 0u;
+    case W11_DEC_MOT_DEMON_X1:
+    case W11_DEC_MOT_DEMON_X2:
+        if (!g_cfg_m3_mot_attacks_on || !demon) return 0u;
+        if (g_wdb_demon_x_stage == 2u) return (uint32_t)WDB_MOT_TWOFOLD_SLASH;
+        if (g_wdb_demon_x_stage == 3u) return (uint32_t)WDB_MOT_SIXFOLD_SLASH;
+        if (g_wdb_demon_x_stage == 1u || dec_motion == W11_DEC_MOT_DEMON_X1) {
+            return (uint32_t)WDB_MOT_DEMON_FANGS;
+        }
+        return (uint32_t)WDB_MOT_SIXFOLD_SLASH;
     default:
         return 0u;
     }
@@ -622,8 +655,19 @@ static uint32_t wdb_slot_to_vanilla_dec(uint32_t slot) {
     case WDB_MOT_DEMON_IDLE_LOOP:       return W11_DEC_MOT_DEMON_IDLE;
     case WDB_MOT_DEMON_ENTER:           return W11_DEC_MOT_DEMON_ON;
     case WDB_MOT_DEMON_EXIT:            return W11_DEC_MOT_DEMON_OFF;
+    case WDB_MOT_DEMON_FANGS:           return W11_DEC_MOT_DEMON_X1;
+    case WDB_MOT_TWOFOLD_SLASH:         return W11_DEC_MOT_DEMON_X2;
+    case WDB_MOT_SIXFOLD_SLASH:         return W11_DEC_MOT_DEMON_X2;
     default:                            return 0u;
     }
+}
+
+static uint32_t wdb_get_active_custom_slot(const void *pl) {
+    if (!wdb_valid_p(pl) || g_mot_bound_bank < UPL_LMT_CUSTOM_BANK_MIN) return 0u;
+    uint16_t packed = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_CUR_MOTION_ID);
+    if (((uint32_t)(packed >> 8) & 0x0Fu) != g_mot_bound_bank) return 0u;
+    uint32_t slot = (uint32_t)(packed & 0xFFu);
+    return (slot < (uint32_t)WDB_MOT_COUNT) ? slot : 0u;
 }
 
 static uint32_t detour_map_motion_id(void *pl, uint32_t dec_motion) {
@@ -652,8 +696,264 @@ static uint32_t detour_unmap_motion_id(void *pl, uint32_t packed_motion) {
     return g_orig_unmap_mot(pl, packed_motion);
 }
 
+/* ============================================================================
+ * 3b. Weapon Reverse-Grip Hook (VA 0x005078B8), Custom MHW PMA Hitbox Hook
+ *     (VA 0x004B7ED8 / 0x004B7240), and 1.25x Attack Reach Hook (VA 0x0036B9C0)
+ * ============================================================================ */
+
+typedef uint32_t (*fn_wep_place_sub_t)(void *weapon, uint32_t owner, uint32_t role, uint32_t flags);
+typedef uint32_t (*fn_pma_tick_t)(void *pl, uint32_t notify_mask);
+typedef void     (*fn_spawn_hit_t)(void *pl, uint32_t slot_idx, int32_t hit_id, uint32_t type_idx);
+typedef uint32_t (*fn_build_hitbox_t)(void *unused_mgr, void *owner, const uint8_t *desc44,
+                                      void *out_ctx, uint32_t cat_sp0, float scale_s0)
+    __attribute__((pcs("aapcs-vfp")));
+
+typedef struct WdbWeaponBackup {
+    uint8_t  active;
+    uint32_t object;
+    uint32_t owner;
+    uint32_t quat_u32[4];
+    uint32_t cache_u32;
+} WdbWeaponBackup;
+
+static WdbWeaponBackup    g_wep_backup[2];
+static fn_wep_place_sub_t g_orig_wep_place_sub = NULL;
+static bool               g_hook_wep_pose_ok   = false;
+static uint32_t           g_wep_pose_count     = 0u;
+
+static fn_pma_tick_t      g_orig_pma_tick      = NULL;
+static fn_spawn_hit_t     g_fn_spawn_hit       = NULL;
+static bool               g_hook_pma_ok        = false;
+static bool               g_fn_spawn_hit_ok    = false;
+static uint32_t           g_custom_hit_count   = 0u;
+
+static void              *g_pma_last_pl        = NULL;
+static uint32_t           g_pma_last_slot      = 0u;
+static uint16_t           g_pma_last_act       = 0xFFFFu;
+static uint32_t           g_pma_cursor         = 0u;
+static float              g_pma_last_frame     = -1.0f;
+
+static fn_build_hitbox_t  g_orig_build_hitbox  = NULL;
+static bool               g_hook_reach_ok      = false;
+static uint32_t           g_reach_scale_count  = 0u;
+
+/* Exact MHW ch[0] hit frames mapped to verified MHGU w11 HDP indices & L/R collider slots */
+typedef struct WdbCustomHitEvent {
+    float    frame;
+    uint8_t  slot_idx; /* collider slot 0 or 1 */
+    int16_t  hdp_idx;  /* pl_we11_hitdata index (carries MV, dur, hts_grp L=0/R=1) */
+    uint8_t  atk_type; /* 7=slash, 8=heavy/finisher */
+} WdbCustomHitEvent;
+
+/* MHW[123] Demon Fangs (70f): ch[0] f13..20 R (1 hit, MV 10) */
+static const WdbCustomHitEvent k_wdb_hits_fangs[] = {
+    {  13.0f, 0u,   4, 7u }
+};
+
+/* MHW[114] Twofold Demon Slash (74f): ch[0] f10..14 R + f18..23 L (2 hits, MV 10+13) */
+static const WdbCustomHitEvent k_wdb_hits_twofold[] = {
+    {  10.0f, 0u,   4, 7u },
+    {  18.0f, 1u,   5, 7u }
+};
+
+/* MHW[129] Sixfold Demon Slash (163f): ch[0] 6 hits (L, R, R, L, L+R finisher; MV 8+4+8+4+12+12) */
+static const WdbCustomHitEvent k_wdb_hits_sixfold[] = {
+    {   8.0f, 0u,  32, 7u },
+    {  15.0f, 1u,  31, 7u },
+    {  32.0f, 0u,  34, 7u },
+    {  39.0f, 1u,  33, 7u },
+    {  75.0f, 0u,  35, 8u },
+    {  75.0f, 1u,  36, 8u }
+};
+
+/* MHW[111] New Demon Blade Dance (269f): all 11 ch[0] waves (17 hits, f27..f204, total MV=120) */
+static const WdbCustomHitEvent k_wdb_hits_dance[] = {
+    {  27.0f, 0u,   5, 7u }, /* Wave 1 (f27..33 L+R cross opener) */
+    {  27.0f, 1u,   6, 7u },
+    {  68.0f, 0u,  22, 7u }, /* Wave 2 (f68..77 L+R) */
+    {  68.0f, 1u,  23, 7u },
+    {  86.0f, 0u,  22, 7u }, /* Wave 3 (f86..95 L+R) */
+    {  86.0f, 1u,  23, 7u },
+    { 109.0f, 0u,  23, 7u }, /* Wave 4 (f109..116 R) */
+    { 122.0f, 1u,  22, 7u }, /* Wave 5 (f122..127 L) */
+    { 129.0f, 0u,  23, 7u }, /* Wave 6 (f129..134 R) */
+    { 134.0f, 1u,  22, 7u }, /* Wave 7 (f134..140 L+R) */
+    { 134.0f, 0u,  23, 7u },
+    { 143.0f, 1u,  22, 7u }, /* Wave 8 (f143..148 L) */
+    { 152.0f, 0u, 113, 7u }, /* Wave 9 (f152..160 R) */
+    { 183.0f, 0u,  32, 7u }, /* Wave 10 (f183..195 L->R) */
+    { 186.0f, 1u,  34, 7u },
+    { 195.0f, 0u,  13, 8u }, /* Wave 11 (f195..212 L+R heavy finisher) */
+    { 204.0f, 1u,  14, 8u }
+};
+
+/* Hook: Restore native weapon quat before 0x3078B8, then apply exact MHW bone 30/47 grip delta */
+static uint32_t detour_weapon_placement_sub(void *weapon, uint32_t owner, uint32_t role, uint32_t flags) {
+    uint32_t ix = (role == 17u) ? 1u : 0u;
+    if ((role == 16u || role == 17u) && g_wep_backup[ix].active &&
+        g_wep_backup[ix].object == (uint32_t)(uintptr_t)weapon &&
+        g_wep_backup[ix].owner == owner) {
+        volatile uint32_t *q_dst = (volatile uint32_t *)((uint8_t *)weapon + 0x50u);
+        q_dst[0] = g_wep_backup[ix].quat_u32[0];
+        q_dst[1] = g_wep_backup[ix].quat_u32[1];
+        q_dst[2] = g_wep_backup[ix].quat_u32[2];
+        q_dst[3] = g_wep_backup[ix].quat_u32[3];
+        *(volatile uint32_t *)((uint8_t *)weapon + 0x1408u) = g_wep_backup[ix].cache_u32;
+        g_wep_backup[ix].active = 0u;
+    }
+
+    uint32_t ret = g_orig_wep_place_sub(weapon, owner, role, flags);
+
+    if (!g_cfg_enable || !g_cfg_m3_mot_on || (role != 16u && role != 17u) || !wdb_valid_p(weapon)) {
+        return ret;
+    }
+
+    void *pl = (void *)(uintptr_t)owner;
+    if (!wdb_valid_p(pl) || pl != get_local_player() || !wdb_shared_state.style_active) {
+        return ret;
+    }
+
+    /* Only modify weapons currently attached to L_Hand (bone 8) or R_Hand (bone 12) */
+    uint32_t joint = *(const volatile uint32_t *)((const uint8_t *)weapon + 0x13CCu);
+    uint32_t is_right = 0u;
+    if (joint == 8u) {
+        is_right = 0u;
+    } else if (joint == 12u) {
+        is_right = 1u;
+    } else {
+        return ret;
+    }
+
+    uint32_t slot = wdb_get_active_custom_slot(pl);
+    if (slot == 0u) return ret;
+
+    float frame = *(const volatile float *)((const uint8_t *)pl + UPL_CUR_MOTION_FRAME);
+    float q_delta[4];
+    if (!wdb_sample_weapon_pose_delta(slot, is_right, frame, q_delta)) {
+        return ret;
+    }
+
+    volatile uint32_t *q_u32 = (volatile uint32_t *)((uint8_t *)weapon + 0x50u);
+    g_wep_backup[ix].object      = (uint32_t)(uintptr_t)weapon;
+    g_wep_backup[ix].owner       = owner;
+    g_wep_backup[ix].quat_u32[0] = q_u32[0];
+    g_wep_backup[ix].quat_u32[1] = q_u32[1];
+    g_wep_backup[ix].quat_u32[2] = q_u32[2];
+    g_wep_backup[ix].quat_u32[3] = q_u32[3];
+    g_wep_backup[ix].cache_u32   = *(const volatile uint32_t *)((const uint8_t *)weapon + 0x1408u);
+    g_wep_backup[ix].active      = 1u;
+
+    float q_base[4];
+    q_base[0] = *(const volatile float *)((const uint8_t *)weapon + 0x50u);
+    q_base[1] = *(const volatile float *)((const uint8_t *)weapon + 0x54u);
+    q_base[2] = *(const volatile float *)((const uint8_t *)weapon + 0x58u);
+    q_base[3] = *(const volatile float *)((const uint8_t *)weapon + 0x5Cu);
+
+    float q_new[4];
+    wdb_q_mul_norm(q_delta, q_base, q_new);
+
+    volatile float *q_f = (volatile float *)((uint8_t *)weapon + 0x50u);
+    q_f[0] = q_new[0];
+    q_f[1] = q_new[1];
+    q_f[2] = q_new[2];
+    q_f[3] = q_new[3];
+    *(volatile uint32_t *)((uint8_t *)weapon + 0x1408u) = 0u;
+    g_wep_pose_count++;
+    return ret;
+}
+
+/* Hook: Drive exact MHW hit frames on custom MHW attack motions (X1/X2/X3 & 269f Blade Dance) */
+static uint32_t detour_pma_tick(void *pl, uint32_t notify_mask) {
+    if (g_cfg_enable && g_cfg_m3_mot_on && g_fn_spawn_hit_ok &&
+        wdb_valid_p(pl) && pl == get_local_player() && wdb_shared_state.style_active) {
+        uint32_t slot = wdb_get_active_custom_slot(pl);
+        const WdbCustomHitEvent *tbl = NULL;
+        uint32_t count = 0u;
+        if (slot == WDB_MOT_DEMON_FANGS) {
+            tbl   = k_wdb_hits_fangs;
+            count = (uint32_t)(sizeof(k_wdb_hits_fangs) / sizeof(k_wdb_hits_fangs[0]));
+        } else if (slot == WDB_MOT_TWOFOLD_SLASH) {
+            tbl   = k_wdb_hits_twofold;
+            count = (uint32_t)(sizeof(k_wdb_hits_twofold) / sizeof(k_wdb_hits_twofold[0]));
+        } else if (slot == WDB_MOT_SIXFOLD_SLASH) {
+            tbl   = k_wdb_hits_sixfold;
+            count = (uint32_t)(sizeof(k_wdb_hits_sixfold) / sizeof(k_wdb_hits_sixfold[0]));
+        } else if (slot == WDB_MOT_DEMON_DANCE) {
+            tbl   = k_wdb_hits_dance;
+            count = (uint32_t)(sizeof(k_wdb_hits_dance) / sizeof(k_wdb_hits_dance[0]));
+        }
+
+        if (tbl && count > 0u) {
+            uint16_t act = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_ACTION_ID);
+            float anim_f = get_anim_frame(pl);
+            if (pl != g_pma_last_pl || slot != g_pma_last_slot || act != g_pma_last_act ||
+                (anim_f + 2.0f) < g_pma_last_frame) {
+                g_pma_last_pl    = pl;
+                g_pma_last_slot  = slot;
+                g_pma_last_act   = act;
+                g_pma_cursor     = 0u;
+            }
+            g_pma_last_frame = anim_f;
+
+            uint32_t triggered = 0u;
+            while (g_pma_cursor < count && anim_f >= tbl[g_pma_cursor].frame) {
+                const WdbCustomHitEvent *ev = &tbl[g_pma_cursor];
+                g_fn_spawn_hit(pl, (uint32_t)ev->slot_idx, (int32_t)ev->hdp_idx, (uint32_t)ev->atk_type);
+                g_pma_cursor++;
+                g_custom_hit_count++;
+                triggered = 1u;
+            }
+
+            if (triggered && (notify_mask & 1u) != 0u) {
+                uintptr_t *vt = *(uintptr_t *const volatile *)pl;
+                if (wdb_valid_p(vt) && vt[0x264u / 4u] != 0u) {
+                    typedef void (*fn_notify_t)(void *, uint32_t);
+                    ((fn_notify_t)vt[0x264u / 4u])(pl, 16u);
+                }
+            }
+            return triggered;
+        }
+    }
+    return g_orig_pma_tick(pl, notify_mask);
+}
+
+/* Hook: Scale local World DB player attack hitbox radius & reach (p0/p1) by g_cfg_hitbox_reach_scale */
+__attribute__((pcs("aapcs-vfp")))
+static uint32_t detour_build_attack_hitbox(void *unused_mgr, void *owner, const uint8_t *desc44,
+                                           void *out_ctx, uint32_t cat_sp0, float scale_s0) {
+    if (g_cfg_enable && g_cfg_hitbox_reach_scale > 1.001f &&
+        (cat_sp0 & 0xFFu) == 1u &&
+        wdb_valid_p(owner) && owner == get_local_player() &&
+        wdb_shared_state.style_active && wdb_valid_p(desc44)) {
+        uint8_t scaled[44] __attribute__((aligned(4)));
+        for (uint32_t i = 0u; i < 44u; i++) {
+            scaled[i] = desc44[i];
+        }
+        float s = clampf(g_cfg_hitbox_reach_scale, 1.0f, 1.60f);
+        uint16_t shape_type = *(const uint16_t *)(scaled + 0x04u);
+        *(float *)(scaled + 0x10u) *= s; /* radius */
+        if (shape_type == 1u || shape_type == 2u) {
+            /* Capsule: scale both p0 (+0x14..+0x1C) and p1 (+0x20..+0x28) */
+            *(float *)(scaled + 0x14u) *= s;
+            *(float *)(scaled + 0x18u) *= s;
+            *(float *)(scaled + 0x1Cu) *= s;
+            *(float *)(scaled + 0x20u) *= s;
+            *(float *)(scaled + 0x24u) *= s;
+            *(float *)(scaled + 0x28u) *= s;
+        } else if (shape_type == 5u) {
+            /* OBB / sweep box: preserve p0 Euler angles, scale p1 extents (+0x20..+0x28) */
+            *(float *)(scaled + 0x20u) *= s;
+            *(float *)(scaled + 0x24u) *= s;
+            *(float *)(scaled + 0x28u) *= s;
+        }
+        g_reach_scale_count++;
+        return g_orig_build_hitbox(unused_mgr, owner, scaled, out_ctx, cat_sp0, scale_s0);
+    }
+    return g_orig_build_hitbox(unused_mgr, owner, desc44, out_ctx, cat_sp0, scale_s0);
+}
+
 static void wdb_mot_init_fns_and_hooks(void) {
-    uint32_t a_has = 0u, a_rel = 0u, a_set = 0u;
+    uint32_t a_has = 0u, a_rel = 0u, a_set = 0u, a_hit = 0u;
     bool ok_has = pair_matches_or_hooked(MHGU_MAIN_BASE + OFF_RMOTIONLIST_HAS_SLOT,
                                          0xE5902064u, 0xE3A00000u, &a_has);
     bool ok_rel = pair_matches_or_hooked(MHGU_MAIN_BASE + OFF_RRESOURCE_RELEASE,
@@ -671,12 +971,28 @@ static void wdb_mot_init_fns_and_hooks(void) {
                   (unsigned)ok_has, (unsigned)ok_rel, (unsigned)ok_set);
     }
 
+    if (pair_matches_or_hooked(VA_SPAWN_HIT, OP0_SPAWN_HIT, OP1_SPAWN_HIT, &a_hit)) {
+        g_fn_spawn_hit    = (fn_spawn_hit_t)(uintptr_t)a_hit;
+        g_fn_spawn_hit_ok = true;
+    } else {
+        forge_log(FORGE_LOG_WARN, "[world_db_m3] spawnHit opcode mismatch at 0x%08X", a_hit);
+    }
+
     g_hook_map_mot_ok = install_checked_hook(
         "mapMotionId", VA_MAP_MOTION_ID, OP0_MAP_MOTION_ID, OP1_MAP_MOTION_ID,
         (void *)detour_map_motion_id, (void **)&g_orig_map_mot);
     g_hook_unmap_ok = install_checked_hook(
         "unmapMotionId", VA_UNMAP_MOTION_ID, OP0_UNMAP_MOTION_ID, OP1_UNMAP_MOTION_ID,
         (void *)detour_unmap_motion_id, (void **)&g_orig_unmap_mot);
+    g_hook_wep_pose_ok = install_checked_hook(
+        "weaponPlacementSub", VA_WEP_PLACEMENT_SUB, OP0_WEP_PLACEMENT_SUB, OP1_WEP_PLACEMENT_SUB,
+        (void *)detour_weapon_placement_sub, (void **)&g_orig_wep_place_sub);
+    g_hook_pma_ok = install_checked_hook(
+        "pmaTick", VA_PMA_TICK, OP0_PMA_TICK, OP1_PMA_TICK,
+        (void *)detour_pma_tick, (void **)&g_orig_pma_tick);
+    g_hook_reach_ok = install_checked_hook(
+        "buildAttackHitbox", VA_BUILD_HITBOX, OP0_BUILD_HITBOX, OP1_BUILD_HITBOX,
+        (void *)detour_build_attack_hitbox, (void **)&g_orig_build_hitbox);
 }
 
 /* ============================================================================
@@ -781,8 +1097,11 @@ static void wdb_m3_combat_tick(void *pl, uint16_t grp, uint16_t act, uint32_t ac
         return;
     }
 
-    /* 4. Mid-action rhythmic beats for multi-hit moves (Spin Rush & Blade Dance) */
+    /* 4. Mid-action rhythmic beats & 269f Blade Dance super-armor / finisher sync */
     if (grp == W11_GRP_WEAPON) {
+        uint32_t cslot = wdb_get_active_custom_slot(pl);
+        float anim_f   = get_anim_frame(pl);
+
         if (is_known_rush_action(grp, act)) {
             if (act_frames == 10u && g_av_sub_stage < 1u) {
                 g_av_sub_stage = 1u;
@@ -791,6 +1110,38 @@ static void wdb_m3_combat_tick(void *pl, uint16_t grp, uint16_t act, uint32_t ac
                 g_av_sub_stage = 2u;
                 wdb_fx_emit(pl, WDB_FX_EVT_SPIN_RUSH_VORTEX);
                 wdb_audio_play(pl, WDB_SFX_SLASH_LIGHT_ALT);
+            }
+        } else if (cslot == WDB_MOT_SIXFOLD_SLASH) {
+            if (anim_f >= 32.0f && g_av_sub_stage < 1u) {
+                g_av_sub_stage = 1u;
+                wdb_audio_play(pl, WDB_SFX_SLASH_LIGHT_ALT);
+                wdb_fx_emit(pl, WDB_FX_EVT_SLASH_LIGHT_R);
+            } else if (anim_f >= 75.0f && g_av_sub_stage < 2u) {
+                g_av_sub_stage = 2u;
+                wdb_audio_play(pl, WDB_SFX_SLASH_HEAVY);
+                wdb_fx_emit(pl, WDB_FX_EVT_HEAVY_SLASH_ARC);
+                wdb_fx_emit(pl, WDB_FX_EVT_SLASH_CROSS_RING);
+            }
+        } else if (cslot == WDB_MOT_DEMON_DANCE) {
+            /* Keep super-armor alive across the full 269f MHW Blade Dance (vanilla sets 160.0f) */
+            if (anim_f < 250.0f) {
+                *(volatile float *)((uint8_t *)pl + UPL_FLURRY_SUPERARMOR) = 260.0f;
+            }
+            static const float k_dance_beats[] = { 27.0f, 68.0f, 86.0f, 109.0f, 122.0f, 134.0f, 152.0f, 183.0f };
+            for (uint32_t bi = g_av_sub_stage; bi < 8u; bi++) {
+                if (anim_f >= k_dance_beats[bi]) {
+                    g_av_sub_stage = bi + 1u;
+                    wdb_audio_play(pl, WDB_SFX_FLURRY_WHOOSH);
+                    wdb_fx_emit(pl, (bi & 1u) ? WDB_FX_EVT_FLURRY_SLASH_B : WDB_FX_EVT_FLURRY_SLASH_A);
+                } else {
+                    break;
+                }
+            }
+            if (anim_f >= 195.0f && g_av_sub_stage < 10u) {
+                g_av_sub_stage = 10u;
+                wdb_audio_play(pl, WDB_SFX_FLURRY_FINISHER);
+                wdb_fx_emit(pl, WDB_FX_EVT_FLURRY_FINISHER);
+                wdb_fx_emit(pl, WDB_FX_EVT_HEAVY_FINISHER_FLASH);
             }
         } else if (act == W11_ACT_DEMON_FLURRY_1 || act == W11_ACT_DEMON_FLURRY_2) {
             if (act_frames > 0u && act_frames <= 54u && (act_frames % 8u) == 0u) {
