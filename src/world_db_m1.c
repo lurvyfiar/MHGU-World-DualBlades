@@ -4,6 +4,7 @@
 #include "world_db_fx_ids.h"
 #include "world_db_mot_ids.h"
 #include "world_db_weapon_pose.h"
+#include "world_db_mhw_data.h"
 #include <stddef.h>
 
 /*
@@ -84,7 +85,7 @@
 #define UPL_ACT_PHASE             0x0005u /* uint8_t: action state phase (0=init -> 1/2=active) */
 #define UPL_SIM_DELTA             0x001Cu /* float: 30fps logic simulation delta (~2.0f at 60fps LMT clock) */
 #define UPL_LMT_MOTION_ID         0x04B4u /* uint32_t: current LMT motion ID */
-#define UPL_HITSTOP_TIMER         0x04F4u /* float: hitstop countdown (>0 pauses LMT frame clock) */
+#define UPL_BLEND_COUNTDOWN       0x04F4u /* float: blend countdown (verified NOT hitstop; true hitstop is +0x27AC/+0x27B0) */
 #define UPL_ANIM_TOTAL            0x0504u /* float: current LMT animation total frames (60fps) */
 #define UPL_MOTION_SPEED          0x050Cu /* float: active cMotion speed multiplier (verified 0x0027B9E8, default 1.0f) */
 #define UPL_MODEL_YAW             0x0FECu /* uint16_t: actual model world facing yaw (0..65535) */
@@ -391,9 +392,12 @@ static bool  g_cfg_dash_iframe_on      = true;
 static int   g_cfg_dash_iframes        = 10;    /* 30fps frames (~0.33s) */
 static float g_cfg_dash_dist_scale     = 1.50f; /* 1.50x Demon Dash distance (+50%) */
 static float g_cfg_dash_stamina_refund = 45.0f; /* Stamina refunded on Demon/Archdemon dash (1500 scale; dash costs 150) */
-static bool  g_cfg_dash_recovery_half  = true;  /* Tight MHWI-paced dash recovery & attack-to-dash cancel */
-static float g_cfg_hitbox_reach_scale  = 1.25f; /* 1.25x Dual Blades attack hitbox reach & radius */
-static float g_cfg_motion_speed_mult   = 1.00f; /* Global multiplier on top of per-move MHWI speed profile */
+static bool  g_cfg_dash_recovery_half  = true;  /* MHW video-aligned dash recovery (18f atk / 22f chain / 25f run) */
+static float g_cfg_hitbox_reach_scale  = 2.50f; /* 2.50x base Dual Blades attack hitbox reach & radius (2x prior 1.25x) */
+static float g_cfg_dance_reach_mult    = 1.50f; /* 1.50x extra reach multiplier for Blade Dance (2.50 * 1.50 = 3.75x) */
+static float g_cfg_motion_speed_mult   = 1.00f; /* Global multiplier on top of per-move MHW speed profile */
+static bool  g_cfg_world_mv_on         = true;  /* Align all Dual Blades Motion Values to MHW/Iceborne exact values */
+static float g_cfg_mv_scale            = 1.50f; /* Global 1.50x Motion Value multiplier across ALL Dual Blades moves */
 
 /* World Demon Mode Stamina & Gauge Economy */
 static bool  g_cfg_toggle_zero_stam    = true;  /* Enter/Exit Demon Mode animation costs 0 stamina */
@@ -424,7 +428,13 @@ static bool g_cfg_m3_audio_on          = true;  /* MHW Dual Blades native DSPADP
 static bool g_cfg_m3_fx_on             = true;  /* Red-Black Demon native PEL/EFL particles & glow */
 static bool g_cfg_m3_mot_on            = true;  /* MHW retargeted locomotion/dash/toggle animations */
 static bool g_cfg_m3_mot_attacks_on    = true;  /* MHW retargeted Demon X1/X2/X3 & Spin Rush */
-static bool g_cfg_m3_mot_dance_on      = true;  /* 269f MHW Blade Dance with full 17-hit PMA & grip fix */
+static bool g_cfg_m3_mot_dance_on      = true;  /* 269f MHW Blade Dance with full 16-hit PMA & grip fix */
+static int  g_cfg_dir_type             = 0;     /* B5: 0=Type 1 (Camera-relative), 1=Type 2 (Character-relative) */
+static bool g_cfg_world_hitstop_on     = true;  /* C2: Exact wp02.col Hitstop duration (+0x27AC/+0x27B0) */
+static bool g_cfg_world_trans_on       = true;  /* B2: Exact mMotionTransRateZ/X root-motion scaling */
+static bool g_cfg_world_mbd_on         = true;  /* B2: Exact w02_00.mbd blend & start frames */
+static bool g_cfg_world_shake_on       = true;  /* E3: wp02_shake.csk camera shake curves */
+static bool g_cfg_world_camera_on      = true;  /* E4: wp02_setting.cms camera FOV/offset zoom */
 
 /* MHW 3-stage Demon X combo tracker (0=inactive, 1=DemonFangs 123, 2=Twofold 114, 3=Sixfold 129) */
 static uint8_t g_wdb_demon_x_stage     = 0u;
@@ -452,6 +462,9 @@ static void     wdb_m3_register_sdk_assets(void);
 static void     wdb_m3_init(void);
 static void     wdb_m3_combat_tick(void *pl, uint16_t grp, uint16_t act, uint32_t act_frames);
 static uint32_t wdb_get_active_custom_slot(const void *pl);
+static float    wdb_mhw_compute_speed(const void *pl, uint16_t grp, uint16_t act);
+static void     wdb_mhw_apply_turning_pre(void *pl, uint16_t grp, uint16_t act);
+static void     wdb_mhw_reset_runtime(void *pl);
 
 /* Logic-frame input buffer (synced directly with uPlayer + 0x13F4/13F8/1444 inside execCmdTable) */
 typedef struct InputBuffer {
@@ -465,6 +478,7 @@ typedef struct InputBuffer {
 static InputBuffer g_input_buf         = {0, 0, 0, 0, 0};
 static bool        g_a_consumed_press  = false; /* Deduplicate pad_trig vs delayed UPL_COMBO_A */
 static bool        g_x_consumed_press  = false; /* Deduplicate pad_trig vs delayed UPL_COMBO_X */
+static bool        g_hook_set_spd_ok   = false; /* Installed uCharacter::setMotionSpeed hook (0x0073A0F8) */
 static uint32_t    g_toggle_cooldown   = 0;
 static uint32_t    g_toggle_stam_grace = 0; /* Zero-stamina protection window on quick toggle */
 static uint32_t    g_cancel_cooldown   = 0;
@@ -808,79 +822,10 @@ static float apply_cancel_offset(float base_lmt_frame) {
     return (adj < floor_f) ? floor_f : adj;
 }
 
-/* MHWI-calibrated per-move cMotion playback speed (written strictly to uPlayer + 0x050C;
+/* B1: Data-driven MHW cMotion dynamic per-frame speed curve evaluator (written to uPlayer + 0x050C;
  * NEVER touches +0x14B0 so Demon Dash distance extension remains intact). */
 static float get_target_motion_speed(const void *player, uint16_t grp, uint16_t act) {
-    if (is_known_dash_action(grp, act)) {
-        return clampf(1.20f * clampf(g_cfg_motion_speed_mult, 0.80f, 1.30f), 0.70f, 2.20f);
-    }
-    if (grp != W11_GRP_WEAPON) {
-        return 1.00f;
-    }
-
-    float base = 1.00f;
-    uint32_t cslot = wdb_get_active_custom_slot(player);
-    switch (cslot) {
-        case WDB_MOT_DEMON_FANGS:           base = 1.50f; break;
-        case WDB_MOT_TWOFOLD_SLASH:         base = 1.50f; break;
-        case WDB_MOT_SIXFOLD_SLASH:         base = 1.65f; break;
-        case WDB_MOT_DEMON_DANCE:           base = 1.55f; break;
-        case WDB_MOT_DEMON_FLURRY_RUSH:
-        case WDB_MOT_ARCHDEMON_FLURRY_RUSH: base = 1.45f; break;
-        case WDB_MOT_DEMON_ENTER:
-        case WDB_MOT_DEMON_EXIT:            base = 1.35f; break;
-        default: break;
-    }
-
-    if (base <= 1.001f) {
-        switch (act) {
-            case W11_ACT_SPIN_RUSH_INIT:
-            case W11_ACT_SPIN_RUSH_STAND:
-            case W11_ACT_SPIN_RUSH_COMBO:
-            case W11_ACT_SPIN_RUSH_DRAW:
-                base = 1.45f;
-                break;
-            case W11_ACT_DEMON_FLURRY_1:
-            case W11_ACT_DEMON_FLURRY_2:
-            case W11_ACT_ARCH_FLURRY:
-                base = 1.45f;
-                break;
-            case W11_ACT_DEMON_ENTER_1:
-            case W11_ACT_DEMON_ENTER_2:
-            case W11_ACT_DEMON_ENTER_3:
-            case W11_ACT_DEMON_EXIT:
-                base = 1.35f;
-                break;
-            case W11_ACT_DEMON_SPIN_L:
-            case W11_ACT_DEMON_SPIN_R:
-            case W11_ACT_ARCH_SPIN_L:
-            case W11_ACT_ARCH_SPIN_R:
-            case W11_ACT_NORM_SPIN_L:
-            case W11_ACT_NORM_SPIN_R:
-            case W11_ACT_DEMON_SLASH_1:
-            case W11_ACT_DEMON_SLASH_2:
-            case W11_ACT_DEMON_SLASH_ALT:
-            case W11_ACT_EVADE_RISING:
-            case W11_ACT_NORM_SLASH_1:
-            case W11_ACT_NORM_SLASH_2:
-            case W11_ACT_NORM_SLASH_3:
-            case W11_ACT_NORM_DRAW_SLASH:
-            case W11_ACT_NORM_A_CHAIN_1:
-            case W11_ACT_NORM_A_CHAIN_2:
-            case W11_ACT_NORM_LUNGE:
-            case W11_ACT_NORM_LUNGE_ALT:
-            case W11_ACT_ARCH_SLASH_1:
-            case W11_ACT_ARCH_SLASH_2:
-            case W11_ACT_ARCH_SLASH_3:
-                base = 1.30f;
-                break;
-            default:
-                /* Leave Hunter Arts & unknown weapon actions at native 1.00x */
-                return 1.00f;
-        }
-    }
-
-    return clampf(base * clampf(g_cfg_motion_speed_mult, 0.80f, 1.30f), 0.70f, 2.20f);
+    return wdb_mhw_compute_speed(player, grp, act);
 }
 
 static void apply_motion_speed(void *player, uint16_t grp, uint16_t act) {
@@ -904,22 +849,23 @@ static void restore_motion_speed_if_needed(void *player) {
     g_dbg_cur_speed         = 1.00f;
 }
 
-/* MHWI-paced 60fps LMT Evade-cancel StartFrame per action & phase (calibrated to BV1UFu8zTEV1). */
+/* MHW video-calibrated 60fps LMT Evade-cancel StartFrame per action & phase. */
 static float get_evade_cancel_lmt_frame(const void *player, uint16_t act, uint8_t phase, bool demon_or_arch) {
     if (phase == 0u) return 9999.0f;
     uint32_t cslot = wdb_get_active_custom_slot(player);
     bool half = g_cfg_dash_recovery_half;
     if (cslot == WDB_MOT_DEMON_FANGS) {
-        return half ? 17.0f : 21.0f; /* 17f @ 1.50x = 0.19s */
+        return 22.0f; /* 22f @ 1.15x = 0.32s */
     }
     if (cslot == WDB_MOT_TWOFOLD_SLASH) {
-        return half ? 20.0f : 24.0f; /* 20f @ 1.50x = 0.22s */
+        return 24.0f; /* 24f @ 1.25x = 0.32s */
     }
     if (cslot == WDB_MOT_SIXFOLD_SLASH) {
-        return half ? 80.0f : 86.0f; /* 80f @ 1.65x = 0.81s (right after f75 finisher) */
+        return 90.0f; /* 90f @ 1.22x = 1.23s (~0.20s after f75 6th hit) */
     }
     if (cslot == WDB_MOT_DEMON_DANCE) {
-        return half ? 214.0f : 222.0f; /* 214f @ 1.55x = 2.30s (right after f204 finisher) */
+        /* MHW video #2: dodge cancel at 3.40-3.45s (234f @ 1.14x = 3.42s, ~0.44s after f204 finisher) */
+        return 234.0f;
     }
 
     switch (act) {
@@ -927,7 +873,7 @@ static float get_evade_cancel_lmt_frame(const void *player, uint16_t act, uint8_
         case W11_ACT_SPIN_RUSH_STAND:
         case W11_ACT_SPIN_RUSH_COMBO:
         case W11_ACT_SPIN_RUSH_DRAW:
-            return (phase >= 2u) ? (half ? 34.0f : 44.0f) : 9999.0f; /* 34f @ 1.45x = 0.39s */
+            return (phase >= 2u) ? (half ? 34.0f : 44.0f) : 9999.0f;
         case W11_ACT_DEMON_ENTER_1:
         case W11_ACT_DEMON_ENTER_2:
         case W11_ACT_DEMON_ENTER_3:
@@ -943,7 +889,7 @@ static float get_evade_cancel_lmt_frame(const void *player, uint16_t act, uint8_
         case W11_ACT_DEMON_SLASH_2:
             return half ? 64.0f : 78.0f;
         case W11_ACT_DEMON_FLURRY_1:
-            return 146.0f; /* Vanilla 183f Blade Dance fallback */
+            return 154.0f; /* Vanilla 183f Blade Dance dodge-cancel fallback */
         case W11_ACT_EVADE_RISING:
             if (half) return demon_or_arch ? 10.0f : 15.0f;
             return demon_or_arch ? 16.0f : 22.0f;
@@ -971,35 +917,38 @@ static float get_evade_cancel_lmt_frame(const void *player, uint16_t act, uint8_
     }
 }
 
-/* MHWI-paced 60fps LMT Attack-cancel StartFrame per action & phase (calibrated to BV1UFu8zTEV1). */
+/* MHW video-calibrated 60fps LMT Attack-cancel StartFrame per action & phase. */
 static float get_attack_cancel_lmt_frame(const void *player, uint16_t act, uint8_t phase) {
     if (phase == 0u) return 9999.0f;
     uint32_t cslot = wdb_get_active_custom_slot(player);
-    if (cslot == WDB_MOT_DEMON_FANGS)   return 20.0f;  /* 20f @ 1.50x = 0.22s */
-    if (cslot == WDB_MOT_TWOFOLD_SLASH) return 23.0f;  /* 23f @ 1.50x = 0.26s */
-    if (cslot == WDB_MOT_SIXFOLD_SLASH) return 84.0f;  /* 84f @ 1.65x = 0.85s */
-    if (cslot == WDB_MOT_DEMON_DANCE)   return 214.0f; /* 214f @ 1.55x = 2.30s */
+    if (cslot == WDB_MOT_DEMON_FANGS)   return 25.0f;   /* 25f @ 1.15x = 0.36s (MHW cancel@25, video ~0.40s) */
+    if (cslot == WDB_MOT_TWOFOLD_SLASH) return 28.0f;   /* 28f @ 1.25x = 0.37s (MHW cancel@28, video ~0.35s) */
+    if (cslot == WDB_MOT_SIXFOLD_SLASH) return 94.0f;   /* 94f @ 1.22x = 1.28s (MHW cancel@94, ~0.26s after 6th hit) */
+    if (cslot == WDB_MOT_DEMON_DANCE)   return 248.0f; /* Locked until f248 free state (only dodge cancels early at f234) */
 
     switch (act) {
         case W11_ACT_SPIN_RUSH_INIT:
         case W11_ACT_SPIN_RUSH_STAND:
         case W11_ACT_SPIN_RUSH_COMBO:
         case W11_ACT_SPIN_RUSH_DRAW:
-            return (phase >= 2u) ? 52.0f : 9999.0f; /* 52f @ 1.45x = 0.60s, right after main spin hits */
+            return (phase >= 2u) ? 52.0f : 9999.0f;
         case W11_ACT_DEMON_ENTER_1:
         case W11_ACT_DEMON_ENTER_2:
         case W11_ACT_DEMON_ENTER_3:
-            return (phase >= 2u) ? 26.0f : 9999.0f; /* 26f @ 1.35x = 0.32s, post-f20 Demon activation */
+            return (phase >= 2u) ? 26.0f : 9999.0f; /* post-f20 Demon activation */
         case W11_ACT_DEMON_SPIN_L:
         case W11_ACT_DEMON_SPIN_R:
         case W11_ACT_ARCH_SPIN_L:
         case W11_ACT_ARCH_SPIN_R:
-            return (phase >= 2u) ? 18.0f : 9999.0f; /* 18f @ 1.30x = 0.23s */
+            return (phase >= 2u) ? 18.0f : 9999.0f;
         case W11_ACT_DEMON_SLASH_1:
         case W11_ACT_DEMON_SLASH_ALT:
             return (phase >= 2u) ? 48.0f : 9999.0f;
         case W11_ACT_DEMON_SLASH_2:
             return 84.0f;
+        case W11_ACT_DEMON_FLURRY_1:
+        case W11_ACT_DEMON_FLURRY_2:
+            return 9999.0f; /* Blade Dance recovery cannot be attack-cancelled before free state */
         case W11_ACT_EVADE_RISING:
             return 20.0f;
         case W11_ACT_NORM_SLASH_1:
@@ -1037,16 +986,21 @@ static bool is_demon_toggle_anim(uint16_t grp, uint16_t act) {
            ((grp == W11_GRP_WEAPON) && (act == W11_ACT_DEMON_EXIT));
 }
 
+static bool is_blade_dance_act(const void *player, uint16_t grp, uint16_t act) {
+    if (grp != W11_GRP_WEAPON) return false;
+    return (act == W11_ACT_DEMON_FLURRY_1 || act == W11_ACT_DEMON_FLURRY_2 ||
+            wdb_get_active_custom_slot(player) == WDB_MOT_DEMON_DANCE);
+}
+
 static bool is_flurry_locked(const void *player, uint16_t grp, uint16_t act, uint32_t frames) {
     if (grp != W11_GRP_WEAPON) return false;
     if (act == W11_ACT_DEMON_FLURRY_1) {
         uint32_t cslot = wdb_get_active_custom_slot(player);
         float anim_f   = get_anim_frame(player);
         if (cslot == WDB_MOT_DEMON_DANCE) {
-            float unlock_f = g_cfg_dash_recovery_half ? 214.0f : 222.0f;
-            return (anim_f < unlock_f);
+            return (anim_f < 234.0f); /* Strictly locked until f234 (3.42s) dodge-cancel window */
         }
-        return (anim_f < 146.0f);
+        return (anim_f < 154.0f);
     }
     if (act == W11_ACT_DEMON_FLURRY_2 && frames < 48u) return true;
     return false;
@@ -1192,115 +1146,9 @@ static uint32_t detour_get_art_slots(void *mgr, uint32_t style_id) {
     return g_orig_get_art_slots(mgr, style_id);
 }
 
-/* World-LS-faithful turning (matches MHGU-WORLD-STYLE-LONG-SWORD world_core.c w_rotation):
- *   - Roundslash (0x03/04/10/11/1C/1D): free continuous stick steering allowed.
- *   - Spin Rush (0x3A..0x3D): single instantaneous frame-0 startup aim (capped to +/-45 deg,
- *     duration=0.0s), then 100% HARD-LOCKED in direction throughout the entire spin/lunge.
- *   - All other weapon attacks: single eased startup re-aim (t*(2-t)) capped to +/-20 deg (0.08s)
- *     for regular/demon slashes or +/-45 deg (0.12s) for Blade Dance, then HARD-LOCKED for the
- *     remainder of the attack (NEVER re-triggered when custom LMT cslot binds on frame 1). */
+/* B6: Delegate startup-only AttackAdjustAngle + per-frame mTurnSpeed to world_db_fsm_vm.inc */
 static void apply_world_turning_pre(void *player, uint16_t grp, uint16_t act) {
-    if (grp != W11_GRP_WEAPON) {
-        g_turn_state.active = false;
-        return;
-    }
-
-    uint8_t phase = *(const volatile uint8_t *)((const uint8_t *)player + UPL_ACT_PHASE);
-    volatile uint32_t *p_model_yaw  = (volatile uint32_t *)((uint8_t *)player + UPL_MODEL_YAW);
-    volatile uint32_t *p_target_yaw = (volatile uint32_t *)((uint8_t *)player + UPL_TARGET_YAW);
-    uint16_t cur_yaw = (uint16_t)(*p_model_yaw & 0xFFFFu);
-
-    bool new_attack = !g_turn_state.active ||
-                      g_turn_state.grp != grp ||
-                      g_turn_state.act != act ||
-                      (phase == 0u && g_turn_state.last_phase != 0u);
-    if (new_attack) {
-        bool roundslash = is_roundslash_action(grp, act);
-        bool is_rush    = is_known_rush_action(grp, act);
-        g_turn_state.active        = true;
-        g_turn_state.grp           = grp;
-        g_turn_state.act           = act;
-        g_turn_state.last_phase    = phase;
-        g_turn_state.is_roundslash = roundslash;
-        g_turn_state.origin_yaw    = cur_yaw;
-        g_turn_state.delta_yaw     = 0;
-        g_turn_state.cur_yaw       = cur_yaw;
-        g_turn_state.locked_yaw    = cur_yaw;
-        g_turn_state.duration      = 0.0f;
-        g_turn_state.age           = 0.0f;
-
-        if (!roundslash && g_cfg_world_turning_on && g_fn_get_stick_yaw) {
-            uint16_t stick_mag = *(const volatile uint16_t *)((const uint8_t *)player + UPL_STICK_MAG);
-            if (stick_mag >= 0x32u) {
-                bool is_heavy = is_rush ||
-                                act == W11_ACT_DEMON_FLURRY_1 ||
-                                act == W11_ACT_DEMON_FLURRY_2 ||
-                                act == W11_ACT_ARCH_FLURRY;
-                int max_deg = is_heavy ? g_cfg_turn_heavy_max_deg : g_cfg_turn_normal_max_deg;
-                if (max_deg > 0) {
-                    int32_t max_u16 = (max_deg * 65536) / 360;
-                    if (max_u16 > 32767) max_u16 = 32767;
-                    uint16_t target_yaw = (uint16_t)(g_fn_get_stick_yaw(player) & 0xFFFFu);
-                    int32_t diff = (int32_t)(int16_t)(target_yaw - cur_yaw);
-                    if (diff > max_u16)  diff = max_u16;
-                    if (diff < -max_u16) diff = -max_u16;
-                    if (diff != 0) {
-                        g_turn_state.delta_yaw  = diff;
-                        g_turn_state.locked_yaw = (uint16_t)(cur_yaw + (uint16_t)diff);
-                        /* Spin Rush snaps instantaneously on frame 0 (duration=0) so direction is
-                         * 100% locked with zero mid-spin curving; slashes/dance use World LS ease-out. */
-                        g_turn_state.duration   = is_rush ? 0.0f : (is_heavy ? 0.12f : 0.08f);
-                        g_turn_state.age        = 0.0f;
-                        if (is_rush) {
-                            wdb_shared_state.turn_adjust_count++;
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        g_turn_state.last_phase = phase;
-    }
-
-    if (g_turn_state.is_roundslash) {
-        if (!g_cfg_world_turning_on || !g_fn_get_stick_yaw || g_cfg_turn_spin_deg <= 0) return;
-        uint16_t stick_mag = *(const volatile uint16_t *)((const uint8_t *)player + UPL_STICK_MAG);
-        if (stick_mag < 0x32u) return;
-        uint16_t target_yaw = (uint16_t)(g_fn_get_stick_yaw(player) & 0xFFFFu);
-        int32_t diff = (int32_t)(int16_t)(target_yaw - cur_yaw);
-        if (diff == 0) return;
-        int32_t max_step = (g_cfg_turn_spin_deg * 65536) / 360;
-        if (max_step > 32767) max_step = 32767;
-        int32_t step = diff;
-        if (step > max_step)  step = max_step;
-        if (step < -max_step) step = -max_step;
-        uint16_t next_yaw = (uint16_t)(cur_yaw + (uint16_t)step);
-        *p_model_yaw  = (uint32_t)next_yaw;
-        *p_target_yaw = (uint32_t)next_yaw;
-        g_turn_state.cur_yaw    = next_yaw;
-        g_turn_state.locked_yaw = next_yaw;
-        wdb_shared_state.turn_adjust_count++;
-        return;
-    }
-
-    /* Non-roundslash attack: advance startup ease-out curve t*(2-t), then lock hard */
-    uint16_t desired_yaw = g_turn_state.locked_yaw;
-    if (g_turn_state.duration > 0.0f) {
-        float sim_d = *(const volatile float *)((const uint8_t *)player + UPL_SIM_DELTA);
-        float dt = (sim_d > 0.0f && sim_d < 10.0f) ? (sim_d / 60.0f) : (1.0f / 30.0f);
-        g_turn_state.age += dt;
-        float t = g_turn_state.age / g_turn_state.duration;
-        if (t >= 1.0f) {
-            t = 1.0f;
-            g_turn_state.duration = 0.0f;
-        }
-        float weight = t * (2.0f - t);
-        desired_yaw = (uint16_t)(g_turn_state.origin_yaw + (int32_t)((float)g_turn_state.delta_yaw * weight));
-        wdb_shared_state.turn_adjust_count++;
-    }
-    g_turn_state.cur_yaw = desired_yaw;
-    *p_model_yaw  = (uint32_t)desired_yaw;
-    *p_target_yaw = (uint32_t)desired_yaw;
+    wdb_mhw_apply_turning_pre(player, grp, act);
 }
 
 /* Re-assert locked yaw after g_orig_dispatch (32-bit write matching 0x004A8DBC & 0x0049C5B4)
@@ -1314,10 +1162,17 @@ static void apply_world_turning_post(void *player, uint16_t post_grp, uint16_t p
     *(volatile uint32_t *)((uint8_t *)player + UPL_TARGET_YAW) = (uint32_t)g_turn_state.cur_yaw;
 }
 
-/* Hook 1: World-style Dual Blades Dash i-frames & light stamina refund */
+/* Hook 1: World-style Dual Blades Dash i-frames & proportional stamina refund (D1/D3 skill-safe:
+ * never adds stamina under Dash Juice / zero-cost buffs; scales proportionally with Constitution). */
 static void detour_set_evade_invincible(void *player, uint32_t evade_type) {
+    float pre_stam = 0.0f;
+    bool track_stam = (g_cfg_enable && player && player == get_local_player());
+    if (track_stam) {
+        pre_stam = *(const volatile float *)((const uint8_t *)player + UPL_STAMINA);
+    }
+
     g_orig_set_evade(player, evade_type);
-    if (!g_cfg_enable || !player || player != get_local_player()) return;
+    if (!track_stam) return;
 
     uint8_t weapon = 0, style = 0;
     if (!read_weapon_style(player, &weapon, &style)) return;
@@ -1329,31 +1184,33 @@ static void detour_set_evade_invincible(void *player, uint32_t evade_type) {
         volatile float *p_timer = (volatile float *)((uint8_t *)player + UPL_INVINCIBLE_TIMER);
         float cur = *p_timer;
         float target = (float)g_cfg_dash_iframes;
+        /* Preserve higher native Evade Window (+1/+2) values without clobbering */
         if (cur > 0.0f && cur < target) {
             *p_timer = target;
             wdb_shared_state.dash_boost_count++;
         }
     }
 
-    /* World Dual Blades nimble dash stamina refund (Demon / Archdemon only; 1500.0 stamina scale) */
+    /* D3 proportional stamina refund: only refund a fraction of ACTUAL spent stamina (0 under Dash Juice) */
     if (demon_or_arch && g_cfg_dash_stamina_refund > 0.0f) {
         float max_stam = get_stamina_max(player);
         volatile float *p_stam = (volatile float *)((uint8_t *)player + UPL_STAMINA);
-        float cur_s = *p_stam;
-        if (cur_s >= 0.0f && cur_s < max_stam) {
-            *p_stam = clampf(cur_s + g_cfg_dash_stamina_refund, 0.0f, max_stam);
+        float post_stam = *p_stam;
+        float spent = pre_stam - post_stam;
+        if (spent > 5.0f && spent < 400.0f && post_stam < max_stam) {
+            float ratio = clampf(g_cfg_dash_stamina_refund / 150.0f, 0.0f, 0.85f);
+            *p_stam = clampf(post_stam + spent * ratio, 0.0f, max_stam);
         }
     }
 }
 
-/* Hook 1b: Extend Demon Dash distance via native Evade-Extender velocity/accel channel (0x13C1B00).
- * Vanilla Demon Dash without Evade Extender sets +0x1010/+0x1018/+0x1020/+0x1028 to 0.0f and moves
- * purely by animation root motion; injecting scaled getParam(0x23/0x24/0x25) adds smooth, collision-safe
- * extra displacement (+50% at 1.50x) via the engine's own phase==1 kinematics (0x48009C / 0x48015C). */
+/* Hook 1b: Demon Dash kinematics — when MHW root-motion trans scaling (B2 update_floor) is active,
+ * let MHW's authentic Z=2.0/X=1.6 trans rate + native Evade Extender drive distance cleanly without double-scaling. */
 static void detour_w11_demon_dash(void *player, uint32_t dir, uint32_t mode) {
     bool active = false;
     uint8_t pre_phase = 0;
-    if (g_cfg_enable && g_cfg_dash_dist_scale > 1.001f && player && player == get_local_player()) {
+    if (g_cfg_enable && !(g_cfg_m3_mot_on && g_cfg_world_trans_on) &&
+        g_cfg_dash_dist_scale > 1.001f && player && player == get_local_player()) {
         uint8_t weapon = 0, style = 0;
         if (read_weapon_style(player, &weapon, &style) &&
             weapon == WEAPON_ID_DUAL_BLADES && is_style_selected(style)) {
@@ -1554,7 +1411,12 @@ static bool dispatch_mhw_demon_x_stage(void *player, uint16_t cur_grp, uint16_t 
 
 /* In Demon / Archdemon mode (and during Demon Enter 0x0D/0x0E/0x44), vanilla exec_command must
  * NEVER steal single-A into Roundslash (0x10/0x11/0x1C/0x1D); post-Spin-Rush Roundslash is
- * dispatched directly by try_world_moveset_pre. */
+ * dispatched directly by the MHW FSM / try_world_moveset_pre. */
+#include "world_db_fsm_vm.inc"
+#ifdef WDB_TEST_PROBE
+#include "world_db_test_probe.inc"
+#endif
+
 static bool should_mask_vanilla_roundslash(bool demon, bool arch, uint16_t grp, uint16_t act) {
     if (!g_cfg_world_moveset_on || !g_cfg_world_rush_cancel) return false;
     return demon || arch || is_demon_enter_anim(grp, act);
@@ -1592,9 +1454,11 @@ static bool try_world_moveset_pre(void *player, uint16_t grp, uint16_t act,
     /* 1. Demon Mode toggle (R or ZR):
      *    - Standing/moving (ground idle/walk/demon run): let vanilla enter/exit animation play for R
      *      (0 stamina via Hook 2), or trigger vanilla 0x44/0x0F if using World ZR scheme.
-     *    - Attack recovery / post-dash: instant zero-stamina quick toggle at authentic evade-cancel window. */
-    float dash_act_f = g_cfg_dash_recovery_half ? 13.0f : 20.0f;
-    if (g_input_buf.btn_demon > 0 && g_toggle_cooldown == 0u && !flurry_lock) {
+     *    - Attack recovery / post-dash: instant zero-stamina quick toggle at authentic evade-cancel window
+     *      (NEVER allowed during Blade Dance recovery before returning to free state). */
+    float dash_act_f = g_cfg_dash_recovery_half ? 18.0f : 22.0f; /* 18f @ 1.00x = 0.30s (post wide-stance brake) */
+    bool in_blade_dance_lock = is_blade_dance_act(player, grp, act) && (anim_f < 248.0f);
+    if (g_input_buf.btn_demon > 0 && g_toggle_cooldown == 0u && !flurry_lock && !in_blade_dance_lock) {
         if (drawn && in_group0 && g_cfg_control_scheme == 1 && g_fn_change_action) {
             g_input_buf.btn_demon = 0;
             g_toggle_cooldown     = 14u;
@@ -1670,8 +1534,8 @@ static bool try_world_moveset_pre(void *player, uint16_t grp, uint16_t act,
                                              demon ? W11_ACT_DEMON_SLASH_1 : W11_ACT_ARCH_SLASH_1, 0u, 10u);
             }
         }
-        /* Chain Demon Dash -> Demon Dash: 21f @ 1.20x = 0.29s (MHWI-paced) */
-        float chain_dash_f = g_cfg_dash_recovery_half ? 21.0f : 30.0f;
+        /* Chain Demon Dash -> Demon Dash: 22f @ 1.00x = 0.367s (MHW video #4->#5 = 0.35-0.40s) */
+        float chain_dash_f = g_cfg_dash_recovery_half ? 22.0f : 30.0f;
         if (g_cfg_dash_recovery_half && g_input_buf.btn_b > 0 && anim_f >= chain_dash_f) {
             float stam = *(const volatile float *)((const uint8_t *)player + UPL_STAMINA);
             if (stam >= 100.0f) {
@@ -1683,8 +1547,8 @@ static bool try_world_moveset_pre(void *player, uint16_t grp, uint16_t act,
                 }
             }
         }
-        /* Post-dash free-move recovery cancel -> grp=2, act=0 (drawn walk / demon run; NEVER grp=1 act=8 climb+sheathe!) */
-        if (g_cfg_dash_recovery_half && anim_f >= 17.0f && stick_m >= 0x32u &&
+        /* Post-dash free-move recovery cancel: 25f @ 1.00x = 0.417s (MHW video #3/#5 = 0.40-0.45s) */
+        if (g_cfg_dash_recovery_half && anim_f >= 25.0f && stick_m >= 0x32u &&
             g_input_buf.btn_x == 0 && g_input_buf.btn_a == 0 &&
             g_input_buf.btn_b == 0 && g_input_buf.btn_xa == 0) {
             return dispatch_world_action(player, W11_GRP_MOVE, W11_ACT_MOVE_WALK_RUN, 0u, 4u);
@@ -1715,17 +1579,17 @@ static bool try_world_moveset_pre(void *player, uint16_t grp, uint16_t act,
         }
     }
 
-    /* 5a2. Free-move cancel into drawn walk / Demon run (grp=2, act=0) for MHW X1/X2/X3, Spin Rush & Blade Dance */
+    /* 5a2. Free-move return to drawn walk / Demon run (grp=2, act=0) at MHW video-aligned free-state frames */
     {
         float free_move_f = 9999.0f;
         if (cslot == WDB_MOT_DEMON_FANGS) {
-            free_move_f = 32.0f;
+            free_move_f = 56.0f; /* MHW freeMove@60 */
         } else if (cslot == WDB_MOT_TWOFOLD_SLASH) {
-            free_move_f = 36.0f;
+            free_move_f = 56.0f; /* MHW freeMove@60 */
         } else if (cslot == WDB_MOT_SIXFOLD_SLASH) {
-            free_move_f = 96.0f;
+            free_move_f = 142.0f; /* 142f @ 1.22x = 1.94s (MHW video natural return to free state = 1.95s) */
         } else if (cslot == WDB_MOT_DEMON_DANCE) {
-            free_move_f = 218.0f;
+            free_move_f = 248.0f; /* 248f @ 1.14x = 3.63s (full stand-up free state; only dodge cancels early at f234) */
         } else if (is_known_rush_action(grp, act) && phase >= 2u) {
             free_move_f = 56.0f;
         } else if (in_demon_enter && demon && phase >= 2u) {
@@ -1768,7 +1632,7 @@ static bool try_world_moveset_pre(void *player, uint16_t grp, uint16_t act,
             }
             return false;
         }
-        /* Post-Blade Dance (269f unlocked at f214) direct follow-up into X1 or Spin Rush */
+        /* Post-Blade Dance once returned to free state (anim_f >= 248f) -> normal MHW openers */
         if (cslot == WDB_MOT_DEMON_DANCE) {
             if (g_cfg_world_rush_cancel && g_input_buf.btn_a > 0 && allow_single_a) {
                 g_input_buf.btn_a = 0;
@@ -1784,6 +1648,9 @@ static bool try_world_moveset_pre(void *player, uint16_t grp, uint16_t act,
                 }
                 return dispatch_world_action(player, W11_GRP_WEAPON, W11_ACT_DEMON_SLASH_1, 0u, 10u);
             }
+            return false;
+        }
+        if (act == W11_ACT_DEMON_FLURRY_1 || act == W11_ACT_DEMON_FLURRY_2) {
             return false;
         }
         /* Exact MHW 3-stage Demon X chain: Stage 1 (123, @25f) -> Stage 2 (114, @28f) -> Stage 3 (129, @94f) -> Stage 1 */
@@ -1936,6 +1803,9 @@ static bool is_active_world_db_combat(const void *player, uint16_t cur_grp) {
 /* Hook 3a: Per-frame command table executor (VA 0x004E9D54, called at 0x0049BE2C BEFORE playerDispatch 0x0049BE8C).
  * Intercepts World Dual Blades inputs BEFORE vanilla exec_command can consume A into Roundslash (0x10/0x11). */
 static void detour_exec_command(void *player) {
+#ifdef WDB_TEST_PROBE
+    if (player && player == get_local_player()) test_input.valid = 0;
+#endif
     if (!player || player != get_local_player()) {
         g_orig_exec_command(player);
         return;
@@ -1946,8 +1816,29 @@ static void detour_exec_command(void *player) {
 
     if (!is_active_world_db_combat(player, pre_grp)) {
         clear_input_buf();
+        wdb_mhw_reset_runtime(player);
         g_a_consumed_press = false;
         g_x_consumed_press = false;
+        g_orig_exec_command(player);
+        return;
+    }
+
+    /* D5: Detect zone/area transitions and cleanly reset MHW combat/camera state */
+    uint8_t cur_area = *(const volatile uint8_t *)((const uint8_t *)player + 0x0013u);
+    if (g_mhw_rt.last_area != cur_area) {
+        g_mhw_rt.last_area = cur_area;
+        wdb_mhw_reset_runtime(player);
+    }
+
+    /* Strictly isolate sheathed state (including crouch, crawl, gather, sheathed roll & item use):
+     * NEVER capture combat inputs, run MHW combat FSM, or shield vanilla commands while sheathed! */
+    if (!is_weapon_drawn(player)) {
+        clear_input_buf();
+        wdb_mhw_clear_buf();
+        g_mhw_rt.pending_mhw_slot = 0u;
+        g_mhw_rt.cur_fsm_id       = 0u;
+        g_a_consumed_press        = false;
+        g_x_consumed_press        = false;
         g_orig_exec_command(player);
         return;
     }
@@ -1962,6 +1853,17 @@ static void detour_exec_command(void *player) {
     g_dbg_pad_held   = pad_held;
     g_dbg_pad_trig   = pad_trig;
     g_dbg_pad_comb   = combo_state;
+#ifdef WDB_TEST_PROBE
+    test_input.valid = 1;
+    test_input.held = pad_held;
+    test_input.trig = pad_trig;
+    test_input.combo = combo_state;
+    test_input.consumed_before = g_a_consumed_press;
+    test_input.fsm = g_mhw_rt.cur_fsm_id;
+    test_input.slot = g_mhw_rt.cur_mhw_slot;
+    test_input.bind = g_mhw_rt.bind_seq;
+    test_input.now = test_input.a = test_input.al = test_input.ar = 0;
+#endif
     g_dbg_cmd_bank0  = wp_bank0;
     g_dbg_cmd_tbl    = *(const volatile uint32_t *)((const uint8_t *)player + UPL_CMD_TBL_ID);
     g_dbg_act_phase  = *(const volatile uint8_t  *)((const uint8_t *)player + UPL_ACT_PHASE);
@@ -1999,8 +1901,14 @@ static void detour_exec_command(void *player) {
     bool x_now  = !g_x_consumed_press && (
                     ((combo_state & UPL_COMBO_X) != 0u) ||
                     (!combo_pending && ((pad_trig & UPL_BTN_X) != 0u) && ((pad_held & UPL_BTN_A) == 0u)));
+    bool in_rs1_cmd = (g_mhw_rt.cur_fsm_id == 6u || g_mhw_rt.cur_fsm_id == 7u ||
+                       g_mhw_rt.cur_fsm_id == 60u || g_mhw_rt.cur_fsm_id == 61u);
+    if (in_rs1_cmd && g_mhw_rt.rs_need_fresh_a != 0u && (pad_trig & UPL_BTN_A) != 0u) {
+        g_mhw_rt.rs_fresh_a_seen = 1u;
+        g_a_consumed_press       = false;
+    }
     bool a_now  = !g_a_consumed_press && (
-                    ((combo_state & UPL_COMBO_A) != 0u) ||
+                    ((!in_rs1_cmd || g_mhw_rt.rs_fresh_a_seen != 0u) && ((combo_state & UPL_COMBO_A) != 0u)) ||
                     (!combo_pending && ((pad_trig & UPL_BTN_A) != 0u) && ((pad_held & UPL_BTN_X) == 0u)));
 
     /* Last-button-wins 10-frame pre-input buffer with per-press deduplication */
@@ -2031,27 +1939,73 @@ static void detour_exec_command(void *player) {
         g_input_buf.btn_demon = 10;
     }
 
-    /* Try World moveset dispatch FIRST; if consumed, skip vanilla exec_command this frame */
-    if (try_world_moveset_pre(player, pre_grp, pre_act, pad_held, combo_pending)) {
+    /* B3: Capture exact MHW two-stage input buffer (even BUF bits -> odd EXE bits) */
+    {
+        const WdbMhwClipDesc *cur_clip = wdb_mhw_get_active_clip(player);
+        const WdbMhwTlKey *cur_tl = cur_clip ? wdb_mhw_eval_tl(cur_clip, g_dbg_anim_frame) : NULL;
+        bool in_idle_mv = !is_known_dash_action(pre_grp, pre_act) &&
+                          !is_known_roll_action(pre_grp, pre_act) &&
+                          is_ground_idle_move(pre_grp, pre_act, g_dbg_cmd_tbl);
+        bool is_free = in_idle_mv || (cur_tl && ((cur_tl->inp6 & WDB_INP6_DRAWN_FREE) != 0u));
+        wdb_mhw_capture_inputs(player, cur_tl, is_free,
+                               x_now, a_now, xa_now,
+                               (pad_trig & UPL_BTN_B) != 0u,
+                               (pad_trig & demon_mask) != 0u);
+#ifdef WDB_TEST_PROBE
+        test_input.now = a_now;
+        test_input.a = g_mhw_rt.buf_a;
+        test_input.al = g_mhw_rt.buf_al;
+        test_input.ar = g_mhw_rt.buf_ar;
+#endif
+    }
+
+    /* B4: Data-driven MHW wp02_action.fsm is SOLE owner whenever MHW motion retarget is active;
+     * NEVER fall through to legacy try_world_moveset_pre on an FSM-owned state! */
+    {
+        bool fsm_owned = false;
+        if (wdb_mhw_try_fsm_step(player, pre_grp, pre_act, pad_held, combo_pending, &fsm_owned)) {
+            return;
+        }
+        if (!fsm_owned && try_world_moveset_pre(player, pre_grp, pre_act, pad_held, combo_pending)) {
+            return;
+        }
+    }
+
+    /* B3: Data-driven vanilla plcmd shield until authentic MHW freeMove frame opens */
+    if (wdb_mhw_should_shield_vanilla_cmd(player, pre_grp, pre_act)) {
+        clear_cmd_latch(player);
         return;
     }
 
-    /* Shield MHW Demon X1/X2/X3, 269f Blade Dance & Spin Rush (0x3A/3B/3C) from vanilla plcmd
-     * (0x7DD/0x7E1/0x7E7) prematurely firing GU cancels or forcing Rising Slash (0x15/0x23) after Spin Rush. */
+    /* Shield MHW Demon X1/X2/X3, 269f Blade Dance, Demon Dash & Spin Rush from vanilla plcmd
+     * prematurely firing GU cancels or cutting authentic MHW recovery windows. */
     uint32_t cslot = wdb_get_active_custom_slot(player);
     if (cslot == WDB_MOT_DEMON_FANGS || cslot == WDB_MOT_TWOFOLD_SLASH || cslot == WDB_MOT_SIXFOLD_SLASH) {
-        float free_move_f = (cslot == WDB_MOT_SIXFOLD_SLASH) ? 96.0f
-                          : (cslot == WDB_MOT_TWOFOLD_SLASH) ? 36.0f : 32.0f;
+        float free_move_f = (cslot == WDB_MOT_SIXFOLD_SLASH) ? 142.0f : 56.0f;
         if (g_dbg_anim_frame < free_move_f) {
             clear_cmd_latch(player);
             return;
         }
     } else if (cslot == WDB_MOT_DEMON_DANCE) {
-        float unlock_f = g_cfg_dash_recovery_half ? 214.0f : 222.0f;
-        if (g_dbg_anim_frame < unlock_f) {
+        /* Shield Blade Dance recovery from all vanilla cancels until full free state (f248);
+         * early dodge cancel (f234) is already handled by try_world_moveset_pre above. */
+        if (g_dbg_anim_frame < 248.0f) {
             clear_cmd_latch(player);
             return;
         }
+    } else if (cslot == WDB_MOT_DEMON_FLURRY_1 || cslot == WDB_MOT_DEMON_FLURRY_FIN) {
+        /* Authentic MHW Archdemon Demon Flurry (119 -> 139@f78) NEVER has FREE_MOVE;
+         * block vanilla plcmd across both segments so movement cannot interrupt it. */
+        clear_cmd_latch(player);
+        return;
+    } else if (pre_grp == W11_GRP_WEAPON && (pre_act == W11_ACT_DEMON_FLURRY_1 || pre_act == W11_ACT_DEMON_FLURRY_2)) {
+        clear_cmd_latch(player);
+        return;
+    } else if (is_known_dash_action(pre_grp, pre_act) && g_dbg_anim_frame < 25.0f) {
+        /* Shield Demon Dash from vanilla plcmd cutting recovery early before f25 (417ms);
+         * MHW follow-ups (f18 atk / f22 chain dash / f25 run) are owned by try_world_moveset_pre. */
+        clear_cmd_latch(player);
+        return;
     } else if (is_known_rush_action(pre_grp, pre_act)) {
         /* Block vanilla Tbl 0x7E7 from pre-latching forced 0x15/0x23 Rising Slash during Spin Rush;
          * try_world_moveset_pre already handles X / A / X+A / B / R / free-move cleanly without filler slash. */
@@ -2082,7 +2036,14 @@ static uint32_t detour_dispatch(void *player) {
      * same logic frame after an action transition; pass straight through without double-ticking,
      * but still re-assert locked yaw for non-roundslash attacks. */
     if (player && (((*(const volatile uint32_t *)((const uint8_t *)player + 0x2500u)) & 0x02u) != 0u)) {
+#ifdef WDB_TEST_PROBE
+        bool trace = player == get_local_player() && wdb_shared_state.style_active;
+        uint32_t pre2 = trace ? TEST_U(player,UPL_MOTION_SPEED) : 0;
+#endif
         uint32_t ret2 = g_orig_dispatch(player);
+#ifdef WDB_TEST_PROBE
+        if (trace) TEST_ROW('R',TEST_STATE(player),test_bound(player),pre2,TEST_U(player,UPL_MOTION_SPEED));
+#endif
         if (player == get_local_player() && g_turn_state.active && !g_turn_state.is_roundslash) {
             uint16_t g2 = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_GROUP);
             uint16_t a2 = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_ID);
@@ -2120,13 +2081,26 @@ static uint32_t detour_dispatch(void *player) {
 
     if (active_wdb) {
         apply_world_turning_pre(player, pre_grp, pre_act);
-        apply_motion_speed(player, pre_grp, pre_act);
+        if (!g_hook_set_spd_ok) apply_motion_speed(player, pre_grp, pre_act);
     } else if (is_local) {
         g_turn_state.active = false;
         restore_motion_speed_if_needed(player);
     }
 
+#ifdef WDB_TEST_PROBE
+    uint32_t before = 0, initial = 0;
+    float target = 0;
+    if (active_wdb) {
+        ++test_seq;
+        initial = TEST_U(player,UPL_ANIM_FRAME);
+        target = get_target_motion_speed(player,pre_grp,pre_act);
+        before = TEST_U(player,UPL_MOTION_SPEED);
+    }
+#endif
     uint32_t ret = g_orig_dispatch(player);
+#ifdef WDB_TEST_PROBE
+    uint32_t after = active_wdb ? TEST_U(player,UPL_MOTION_SPEED) : 0;
+#endif
 
     /* Keep action tracker, locked yaw & dynamic motion speed in sync after vanilla dispatch */
     if (active_wdb) {
@@ -2138,7 +2112,22 @@ static uint32_t detour_dispatch(void *player) {
             g_cur_act_frames = 0;
         }
         apply_world_turning_post(player, post_grp, post_act);
-        apply_motion_speed(player, post_grp, post_act);
+        /* Keep cur_mhw_slot cleanly synchronized with the actually bound custom slot */
+        {
+            uint32_t bound_cs = wdb_get_active_custom_slot(player);
+            if (bound_cs != 0u) {
+                uint16_t bound_mhw = wdb_mhw_from_slot((uint8_t)bound_cs);
+                if (bound_mhw != 0u && bound_mhw != g_mhw_rt.cur_mhw_slot) {
+                    g_mhw_rt.prev_mhw_slot = g_mhw_rt.cur_mhw_slot;
+                    g_mhw_rt.cur_mhw_slot  = bound_mhw;
+                    g_mhw_rt.cur_fsm_id    = wdb_mhw_fsm_id_from_slot(bound_mhw);
+                }
+            } else if (!is_weapon_drawn(player)) {
+                g_mhw_rt.cur_mhw_slot = 0u;
+                g_mhw_rt.cur_fsm_id   = 0u;
+            }
+        }
+        if (!g_hook_set_spd_ok) apply_motion_speed(player, post_grp, post_act);
         if (!is_demon_x_combo_act(g_cur_act_grp, g_cur_act_id)) {
             g_wdb_demon_x_stage = 0u;
         } else if (g_wdb_demon_x_stage == 0u) {
@@ -2148,6 +2137,9 @@ static uint32_t detour_dispatch(void *player) {
             else if (cs == WDB_MOT_SIXFOLD_SLASH) g_wdb_demon_x_stage = 3u;
         }
         wdb_m3_combat_tick(player, g_cur_act_grp, g_cur_act_id, g_cur_act_frames);
+#ifdef WDB_TEST_PROBE
+        test_dispatch(player,target,before,after,initial);
+#endif
     }
 
     return ret;
@@ -2321,6 +2313,9 @@ FORGE_EXPORT void forge_onInit(void) {
 FORGE_EXPORT void forge_onUpdate(float dt) {
     (void)dt;
     g_frame_seq++;
+#ifdef WDB_TEST_PROBE
+    if (test_used && !wdb_shared_state.style_active) test_flush();
+#endif
 
     wdb_shared_state.enabled        = g_cfg_enable ? 1u : 0u;
     wdb_shared_state.control_scheme = (uint8_t)g_cfg_control_scheme;
@@ -2352,6 +2347,9 @@ FORGE_EXPORT void forge_onUpdate(float dt) {
     g_hud_stamina_max                 = get_stamina_max(pl);
     wdb_shared_state.is_demon_mode    = is_demon_mode(pl) ? 1u : 0u;
     wdb_shared_state.is_archdemon     = is_archdemon_active(pl) ? 1u : 0u;
+#ifdef WDB_TEST_PROBE
+    if (style_active_now) test_update(pl);
+#endif
 
     if (!g_logged_quest_diag && wdb_shared_state.is_db_equipped) {
         g_logged_quest_diag = true;
@@ -2423,6 +2421,9 @@ FORGE_EXPORT void forge_onImGuiInit(void *ctx, void *alloc_fn, void *free_fn) {
  * ============================================================================ */
 
 FORGE_EXPORT void forge_onImGuiFreeRender(void) {
+#ifdef WDB_TEST_PROBE
+    test_ms = (uint32_t)((float)igGetTime() * 1000.0f);
+#endif
     if (!g_cfg_enable || !g_cfg_show_hud || !wdb_shared_state.style_active) return;
 
     ImGuiIO_Guest *io = igGetIO_Nil();
@@ -2537,9 +2538,12 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
     igSliderInt("派生取消窗口微调 (0=原版LMT帧, 负值更早)", &g_cfg_cancel_frame_offset, -10, 10, "%+d LMT帧", 0);
 
     igSliderFloat("鬼人滑步距离倍率 (1.50x=长一半)", &g_cfg_dash_dist_scale, 1.00f, 2.00f, "%.2fx", 0);
-    igCheckbox("冰原节奏紧凑前后摇 (滑步13f出刀/17f移/21f连滑)", &g_cfg_dash_recovery_half);
-    igSliderFloat("全招式攻速整体倍率 (1.00x=冰原实战基准)", &g_cfg_motion_speed_mult, 0.80f, 1.30f, "%.2fx", 0);
-    igSliderFloat("双刀攻击距离倍率 (1.25x=放大25%)", &g_cfg_hitbox_reach_scale, 1.00f, 1.60f, "%.2fx", 0);
+    igCheckbox("世界原版滑步后摇节奏 (18f出刀/22f连滑/25f自由跑)", &g_cfg_dash_recovery_half);
+    igSliderFloat("全招式攻速整体倍率 (1.00x=世界视频基准)", &g_cfg_motion_speed_mult, 0.80f, 1.30f, "%.2fx", 0);
+    igSliderFloat("双刀基础攻击距离倍率 (2.50x=全招式翻倍)", &g_cfg_hitbox_reach_scale, 1.00f, 6.00f, "%.2fx", 0);
+    igSliderFloat("鬼人乱舞额外距离倍率 (1.50x)", &g_cfg_dance_reach_mult, 1.00f, 2.00f, "%.2fx", 0);
+    igCheckbox("全招式动作值对齐《世界》原版基准", &g_cfg_world_mv_on);
+    igSliderFloat("全招式动作值倍率 (1.50x)", &g_cfg_mv_scale, 0.50f, 3.00f, "%.2fx", 0);
     igCheckbox("鬼人/鬼人强化滑步无敌帧增强", &g_cfg_dash_iframe_on);
     if (g_cfg_dash_iframe_on) {
         igSliderInt("滑步无敌帧 (30fps)", &g_cfg_dash_iframes, 6, 18, "%d 帧", 0);
@@ -2567,12 +2571,35 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
     igSeparator();
     igTextColored((ImVec4){1.0f, 0.45f, 0.45f, 1.0f}, "M3 视听质感与《世界》动作重定向:");
     igCheckbox("启用《世界》双刀原包音效 (world_db_audio.arc)", &g_cfg_m3_audio_on);
-    igCheckbox("启用红黑鬼人粒子特效与鬼人泛光 (world_db_fx.arc)", &g_cfg_m3_fx_on);
-    igCheckbox("启用《世界》双刀动作重定向 (反手鬼人疾跑/滑步/进出鬼人)", &g_cfg_m3_mot_on);
+    igCheckbox("启用《世界》原版克制特效与微光 (world_db_fx.arc)", &g_cfg_m3_fx_on);
+    igCheckbox("启用《世界》双刀动作重定向 (66全量动作/3个LinkMotion/量化反手握姿)", &g_cfg_m3_mot_on);
     if (g_cfg_m3_mot_on) {
-        igCheckbox("  └ 重定向《世界》鬼人三段X六连斩(123/114/129)与小陀螺", &g_cfg_m3_mot_attacks_on);
-        igCheckbox("  └ 重定向《世界》269帧新版鬼人乱舞 (全17刀判定+反手修复)", &g_cfg_m3_mot_dance_on);
+        igCheckbox("  └ 重定向全套《世界》战斗动作与动态分段变速曲线 (B1)", &g_cfg_m3_mot_attacks_on);
+        igCheckbox("  └ 重定向《世界》269帧鬼人乱舞 (16段原版MV=175+1.5x距离)", &g_cfg_m3_mot_dance_on);
     }
+    const char *dir_types = "类型1: 镜头基准方向 (世界默认)\0类型2: 角色朝向基准\0";
+    igCombo_Str("方向派生操控类型 (B5)", &g_cfg_dir_type, dir_types, 2);
+    igCheckbox("启用《世界》原版根位移倍率 (mMotionTransRateZ/X, B2)", &g_cfg_world_trans_on);
+    igCheckbox("启用《世界》原版融合帧与起播帧 (w02_00.mbd, B2)", &g_cfg_world_mbd_on);
+    igCheckbox("启用《世界》原版精确卡肉时长 (wp02.col Hitstop, C2)", &g_cfg_world_hitstop_on);
+    igCheckbox("启用《世界》原版镜头震动 (wp02_shake.csk 35组, E3)", &g_cfg_world_shake_on);
+    igCheckbox("启用《世界》原版视角动态缩放 (wp02_setting.cms 9组, E4)", &g_cfg_world_camera_on);
+    igText("MHW数据驱动引擎: Slot=%u FSM=%u | 步进=%u Link=%u MBD=%u Floor=%u Hitstop=%u Shake=%u",
+           (unsigned)g_mhw_rt.cur_mhw_slot,
+           (unsigned)g_mhw_rt.cur_fsm_id,
+           (unsigned)g_mhw_rt.fsm_step_count,
+           (unsigned)g_mhw_rt.link_bridge_count,
+           (unsigned)g_mhw_rt.mbd_blend_count,
+           (unsigned)g_mhw_rt.floor_trans_count,
+           (unsigned)g_mhw_rt.hitstop_override_count,
+           (unsigned)g_mhw_rt.shake_fire_count);
+    igText("新增引擎Hook: SetSpd=%s PlayLayer=%s Floor=%s ContactStop=%s CamPrep=%s CamFin=%s",
+           g_hook_set_spd_ok ? "OK" : "FAIL",
+           g_hook_play_layer_ok ? "OK" : "FAIL",
+           g_hook_floor_ok ? "OK" : "FAIL",
+           g_hook_contact_ok ? "OK" : "FAIL",
+           g_hook_cam_prep_ok ? "OK" : "FAIL",
+           g_hook_cam_fin_ok ? "OK" : "FAIL");
     igText("M3资产: 音效=%s(%u) | 特效=%s(%u) | 动作=%s(ARV1=%s SPL1=%s Bank=%u 映射=%u) | 发光=%s/%s",
            g_audio_ready ? "OK" : (g_audio_failed ? "FAIL" : "WAIT"),
            (unsigned)g_audio_play_count,
@@ -2585,11 +2612,13 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
            (unsigned)g_mot_remap_count,
            g_hook_rgb1_ok ? "OK" : "NO",
            g_hook_rgb2_ok ? "OK" : "NO");
-    igText("战斗修正钩子: 反手握持=%s(%u) | 自定义PMA=%s(Hit=%u) | 1.25x距离=%s(%u) | 鬼人X段=%u | 当前倍速=%.2fx",
+    igText("战斗修正钩子: 反手握持=%s(%u) | 自定义PMA=%s(Hit=%u) | 动作值=%s(%u) | 距离=%s(%u) | X段=%u | 倍速=%.2fx",
            g_hook_wep_pose_ok ? "OK" : "FAIL",
            (unsigned)g_wep_pose_count,
            (g_hook_pma_ok && g_fn_spawn_hit_ok) ? "OK" : "FAIL",
            (unsigned)g_custom_hit_count,
+           g_hook_init_hit_ok ? "OK" : "FAIL",
+           (unsigned)g_mv_override_count,
            g_hook_reach_ok ? "OK" : "FAIL",
            (unsigned)g_reach_scale_count,
            (unsigned)g_wdb_demon_x_stage,

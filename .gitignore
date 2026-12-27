@@ -1,5 +1,6 @@
 # Build artifacts
 build/
+release/
 *.o
 *.obj
 *.elf
@@ -16,12 +17,16 @@ build/
 *.7z
 *.rar
 
-# Staging & local caches
+# Evidence, staging & local caches
+evidence/
 _release_assets/
 assets_raw/
+tools/mhw_unpacker/
 debug_frames/
 ref_frames/
 __pycache__/
 .vscode/
 .vs/
 *.log
+*.png
+*.csv

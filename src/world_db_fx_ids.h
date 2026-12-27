@@ -171,7 +171,7 @@
 #define WDB_FX_GLOW_PART_BLADE        2u
 #define WDB_FX_GLOW_VANILLA_VALOR_RGB 0x00FF8000u /* 0x00BBGGRR: R=0, G=128, B=255 */
 #define WDB_FX_GLOW_VANILLA_DEMON_RGB 0x000000FFu /* 0x00BBGGRR: R=255, G=0, B=0 */
-#define WDB_FX_GLOW_WORLD_CRIMSON_RGB 0x002410E8u /* 0x00BBGGRR: R=232, G=16, B=36 (#E81024) */
+#define WDB_FX_GLOW_WORLD_CRIMSON_RGB 0x004838C8u /* 0x00BBGGRR: soft MHW coral-crimson rim tint */
 
 /* ----------------------------------------------------------------------------
  * Private PEL sec2 Unique IDs (`efl_uid`) in `effect/pel/pl/world_db_fx`
@@ -225,36 +225,36 @@ typedef struct WdbFxEventSpec {
 } WdbFxEventSpec;
 
 static const WdbFxEventSpec __attribute__((unused)) WDB_FX_EVENT_TABLE[WDB_FX_EVT_COUNT] = {
-    /* WDB_FX_EVT_DEMON_ENTER_BURST */
-    { WDB_FX_UID_DEMON_ENTER_BURST,    WDB_FX_PEL_SECTION, 0u,   0.0f,  95.0f,   0.0f, 0.95f,  8u, 0u },
-    /* WDB_FX_EVT_DEMON_ENTER_FLAME */
-    { WDB_FX_UID_DEMON_ENTER_FLAME,    WDB_FX_PEL_SECTION, 0u,   0.0f,  80.0f,   0.0f, 0.85f,  8u, 0u },
-    /* WDB_FX_EVT_DEMON_AURA_PULSE */
-    { WDB_FX_UID_DEMON_AURA_PULSE,     WDB_FX_PEL_SECTION, 0u,   0.0f,  90.0f,   0.0f, 0.65f, 14u, 0u },
-    /* WDB_FX_EVT_DEMON_DASH_TRAIL */
-    { WDB_FX_UID_DEMON_DASH_TRAIL,     WDB_FX_PEL_SECTION, 1u, -25.0f,  85.0f,   0.0f, 0.85f,  4u, 0u },
-    /* WDB_FX_EVT_DEMON_DASH_FLASH */
-    { WDB_FX_UID_DEMON_DASH_FLASH,     WDB_FX_PEL_SECTION, 1u,   0.0f,  95.0f,   0.0f, 0.55f,  6u, 0u },
-    /* WDB_FX_EVT_SPIN_RUSH_VORTEX */
-    { WDB_FX_UID_SPIN_RUSH_VORTEX,     WDB_FX_PEL_SECTION, 1u,  35.0f,  90.0f,   0.0f, 0.75f,  5u, 0u },
-    /* WDB_FX_EVT_SPIN_RUSH_SPARKS */
-    { WDB_FX_UID_SPIN_RUSH_SPARKS,     WDB_FX_PEL_SECTION, 1u,  20.0f,  85.0f,   0.0f, 0.70f,  4u, 0u },
-    /* WDB_FX_EVT_SLASH_LIGHT_L */
-    { WDB_FX_UID_SLASH_LIGHT_L,        WDB_FX_PEL_SECTION, 1u,  55.0f, 100.0f, -18.0f, 0.90f,  3u, 0u },
-    /* WDB_FX_EVT_SLASH_LIGHT_R */
-    { WDB_FX_UID_SLASH_LIGHT_R,        WDB_FX_PEL_SECTION, 1u,  55.0f, 100.0f,  18.0f, 0.90f,  3u, 0u },
-    /* WDB_FX_EVT_SLASH_CROSS_RING */
-    { WDB_FX_UID_SLASH_CROSS_RING,     WDB_FX_PEL_SECTION, 1u,  45.0f,  95.0f,   0.0f, 1.00f,  4u, 0u },
-    /* WDB_FX_EVT_FLURRY_SLASH_A */
-    { WDB_FX_UID_FLURRY_SLASH_A,       WDB_FX_PEL_SECTION, 1u,  60.0f, 100.0f, -14.0f, 1.00f,  2u, 0u },
-    /* WDB_FX_EVT_FLURRY_SLASH_B */
-    { WDB_FX_UID_FLURRY_SLASH_B,       WDB_FX_PEL_SECTION, 1u,  60.0f, 100.0f,  14.0f, 1.00f,  2u, 0u },
-    /* WDB_FX_EVT_FLURRY_FINISHER */
-    { WDB_FX_UID_FLURRY_FINISHER,      WDB_FX_PEL_SECTION, 1u,  65.0f, 105.0f,   0.0f, 1.15f,  6u, 0u },
-    /* WDB_FX_EVT_HEAVY_SLASH_ARC */
-    { WDB_FX_UID_HEAVY_SLASH_ARC,      WDB_FX_PEL_SECTION, 1u,  65.0f, 100.0f,   0.0f, 1.10f,  4u, 0u },
-    /* WDB_FX_EVT_HEAVY_FINISHER_FLASH */
-    { WDB_FX_UID_HEAVY_FINISHER_FLASH, WDB_FX_PEL_SECTION, 1u,  70.0f, 105.0f,   0.0f, 0.85f,  6u, 0u },
+    /* WDB_FX_EVT_DEMON_ENTER_BURST (restrained close-body MHW activation mist + fine embers) */
+    { WDB_FX_UID_DEMON_ENTER_BURST,    WDB_FX_PEL_SECTION, 0u,   0.0f,  95.0f,   0.0f, 0.42f, 12u, 0u },
+    /* WDB_FX_EVT_DEMON_ENTER_FLAME (unused in MHW restrained profile) */
+    { WDB_FX_UID_DEMON_ENTER_FLAME,    WDB_FX_PEL_SECTION, 0u,   0.0f,  85.0f,   0.0f, 0.35f, 12u, 0u },
+    /* WDB_FX_EVT_DEMON_AURA_PULSE (disabled in MHW restrained profile) */
+    { WDB_FX_UID_DEMON_AURA_PULSE,     WDB_FX_PEL_SECTION, 0u,   0.0f,  90.0f,   0.0f, 0.35f, 30u, 0u },
+    /* WDB_FX_EVT_DEMON_DASH_TRAIL (slim translucent crimson slipstream lines) */
+    { WDB_FX_UID_DEMON_DASH_TRAIL,     WDB_FX_PEL_SECTION, 1u, -18.0f,  90.0f,   0.0f, 0.48f,  6u, 0u },
+    /* WDB_FX_EVT_DEMON_DASH_FLASH (unused in MHW restrained profile) */
+    { WDB_FX_UID_DEMON_DASH_FLASH,     WDB_FX_PEL_SECTION, 1u,   0.0f,  95.0f,   0.0f, 0.25f, 10u, 0u },
+    /* WDB_FX_EVT_SPIN_RUSH_VORTEX (subtle thin spin slipstream) */
+    { WDB_FX_UID_SPIN_RUSH_VORTEX,     WDB_FX_PEL_SECTION, 1u,  30.0f,  90.0f,   0.0f, 0.45f, 10u, 0u },
+    /* WDB_FX_EVT_SPIN_RUSH_SPARKS (unused in MHW restrained profile) */
+    { WDB_FX_UID_SPIN_RUSH_SPARKS,     WDB_FX_PEL_SECTION, 1u,  20.0f,  85.0f,   0.0f, 0.35f, 10u, 0u },
+    /* WDB_FX_EVT_SLASH_LIGHT_L (thin silver-rose translucent blade trail) */
+    { WDB_FX_UID_SLASH_LIGHT_L,        WDB_FX_PEL_SECTION, 1u,  48.0f, 100.0f, -14.0f, 0.55f,  4u, 0u },
+    /* WDB_FX_EVT_SLASH_LIGHT_R (thin silver-rose translucent blade trail) */
+    { WDB_FX_UID_SLASH_LIGHT_R,        WDB_FX_PEL_SECTION, 1u,  48.0f, 100.0f,  14.0f, 0.55f,  4u, 0u },
+    /* WDB_FX_EVT_SLASH_CROSS_RING (unused in MHW restrained profile) */
+    { WDB_FX_UID_SLASH_CROSS_RING,     WDB_FX_PEL_SECTION, 1u,  40.0f,  95.0f,   0.0f, 0.45f,  8u, 0u },
+    /* WDB_FX_EVT_FLURRY_SLASH_A (clean thin Blade Dance slash arc) */
+    { WDB_FX_UID_FLURRY_SLASH_A,       WDB_FX_PEL_SECTION, 1u,  52.0f, 100.0f, -12.0f, 0.55f,  5u, 0u },
+    /* WDB_FX_EVT_FLURRY_SLASH_B (clean thin Blade Dance slash arc) */
+    { WDB_FX_UID_FLURRY_SLASH_B,       WDB_FX_PEL_SECTION, 1u,  52.0f, 100.0f,  12.0f, 0.55f,  5u, 0u },
+    /* WDB_FX_EVT_FLURRY_FINISHER (clean cross slash arc, no oversized explosion) */
+    { WDB_FX_UID_FLURRY_FINISHER,      WDB_FX_PEL_SECTION, 1u,  56.0f, 102.0f,   0.0f, 0.65f,  8u, 0u },
+    /* WDB_FX_EVT_HEAVY_SLASH_ARC (clean Sixfold / Roundslash translucent arc) */
+    { WDB_FX_UID_HEAVY_SLASH_ARC,      WDB_FX_PEL_SECTION, 1u,  56.0f, 100.0f,   0.0f, 0.60f,  6u, 0u },
+    /* WDB_FX_EVT_HEAVY_FINISHER_FLASH (unused in MHW restrained profile) */
+    { WDB_FX_UID_HEAVY_FINISHER_FLASH, WDB_FX_PEL_SECTION, 1u,  60.0f, 102.0f,   0.0f, 0.30f, 10u, 0u },
 };
 
 static inline __attribute__((unused)) const WdbFxEventSpec *wdb_fx_get_spec(WdbFxEventId evt) {

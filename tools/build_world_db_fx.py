@@ -330,107 +330,84 @@ def rewrite_mrl_paths_and_tint(
 
 
 # ---------------------------------------------------------------------------
-# Red-Black Demon Mode Color Palettes (Crimson Core + Obsidian Black-Red Shadow)
+# Restrained MHW-Aligned Color Palettes (Translucent Silver-Rose & Subtle Mist)
+# Aligned to 20fps MHW video observations: thin translucent silver-white arcs
+# with faint rose/crimson rim, slim dash wind streaks, zero heavy black-red smoke.
 # ---------------------------------------------------------------------------
 
 def pal_demon_burst(ei: int, _dt: int, grp: int, old0: int, _old1: int) -> Tuple[int, int]:
-    """w11_500 -> wdb_demon_burst: strip vanilla violet/blue, enforce crimson core + black-red mist."""
+    """w11_500 -> wdb_demon_burst: subtle close-body coral-pink Fresnel glow + fine embers, no heavy smoke."""
     _, _, _, a = unpack_rgba(old0)
     if grp == 1:
-        # em[0], em[5]: vanilla blue-violet outer aura -> deep obsidian-crimson shadow mist
+        # em[0], em[5]: outer mist -> very faint dark-rose wisp (almost invisible, no dark fog)
         if ei in (0, 5):
-            c = rgba_u32(34, 6, 12, max(a, 185))
-        # em[3]: bright white center flash -> scorching scarlet-crimson core
+            c = rgba_u32(145, 42, 54, min(a, 28))
+        # em[3]: center flash -> soft coral-pink body sheen (low alpha, no screen flash)
         elif ei == 3:
-            c = rgba_u32(255, 36, 48, 255)
-        # em[1], em[2], em[4]: shockwave rings & crimson embers
+            c = rgba_u32(255, 168, 178, 95)
+        # em[1], em[2], em[4]: fine rising warm orange-red pinprick embers
         elif ei == 1:
-            c = rgba_u32(235, 16, 26, a)
+            c = rgba_u32(235, 92, 98, min(a, 85))
         elif ei == 2:
-            c = rgba_u32(188, 12, 22, a)
+            c = rgba_u32(215, 72, 82, min(a, 70))
         else:
-            c = rgba_u32(120, 10, 18, a)
+            c = rgba_u32(180, 52, 64, min(a, 50))
     else:
-        # grp == 2 (em[6..11]): Demon Flame pillar — crimson flame core + dark blood-black smoke
-        if ei in (6, 8):
-            c = rgba_u32(245, 20, 32, a)
-        elif ei in (7, 9):
-            c = rgba_u32(48, 6, 12, a)
-        elif ei == 10:
-            c = rgba_u32(215, 18, 28, a)
-        else:
-            c = rgba_u32(32, 5, 10, max(a, 175))
+        # grp == 2 (unused flame pillar; kept ultra-faint if ever emitted)
+        c = rgba_u32(210, 70, 82, min(a, 45))
     return c, c
 
 
 def pal_demon_dash(ei: int, _dt: int, _grp: int, old0: int, _old1: int) -> Tuple[int, int]:
-    """w11_510 -> wdb_demon_dash: crimson slipstream core (em[0]/em[1] shared draw) + black-red mist (em[3])."""
+    """w11_510 -> wdb_demon_dash: 3-5 thin translucent crimson airflow streaks, near-zero smoke."""
     _, _, _, a = unpack_rgba(old0)
     if ei in (0, 1):
-        c = rgba_u32(248, 20, 34, a)         # blazing crimson core streak (shared drawOff)
+        c = rgba_u32(225, 72, 86, min(a, 82))   # slim translucent crimson wind lines
     elif ei == 2:
-        c = rgba_u32(196, 14, 24, a)         # trailing deep blood embers
+        c = rgba_u32(195, 58, 70, min(a, 52))   # faint trailing wisps
     else:
-        c = rgba_u32(32, 5, 10, max(a, 185)) # obsidian black-red mist halo
+        c = rgba_u32(95, 22, 30, min(a, 22))    # ultra-thin shoulder mist only (was opaque 185!)
     return c, c
 
 
 def pal_demon_slash(ei: int, _dt: int, _grp: int, old0: int, _old1: int) -> Tuple[int, int]:
-    """w11_000 -> wdb_demon_slash: vanilla silver-white (191,191,191,101) -> crimson-black blade arc."""
-    _, _, _, _a = unpack_rgba(old0)
-    # em[0,1,3,4,5] use cm011_000 curved blade slash mesh -> vibrant blood-crimson arc
-    # em[2,6,7,8] use cm120_005 secondary ring/sweep -> deep obsidian black-red shadow rim
+    """w11_000 -> wdb_demon_slash: MHW thin translucent silver-white blade arc with faint rose edge."""
+    # em[0,1,3,4,5]: main curved blade trail -> crisp translucent silver-white + faint rose tint (~22% opacity)
+    # em[2,6,7,8]: secondary cm120_005 ring/sweep -> silenced (alpha=0) to eliminate bulky rings/smoke
     if ei in (0, 1, 3, 4, 5):
-        c = rgba_u32(245, 22, 36, 185)
-    elif ei == 6:
-        c = rgba_u32(220, 16, 28, 170)
+        c = rgba_u32(235, 178, 188, 62)
     else:
-        c = rgba_u32(42, 6, 12, 200)
+        c = rgba_u32(180, 72, 86, 0)
     return c, c
 
 
 def pal_flurry_slash(ei: int, _dt: int, _grp: int, old0: int, _old1: int) -> Tuple[int, int]:
-    """w11_000 -> wdb_flurry_slash: high-intensity Blade Dance / Heavy Finisher red-black arc."""
-    _, _, _, _a = unpack_rgba(old0)
+    """w11_000 -> wdb_flurry_slash: clean MHW Blade Dance / Sixfold translucent silver-rose arc (~28% opacity)."""
     if ei in (0, 1, 3, 4, 5):
-        c = rgba_u32(255, 28, 42, 215)    # saturated crimson core
-    elif ei == 6:
-        c = rgba_u32(240, 18, 30, 195)    # outer scarlet sweep
+        c = rgba_u32(242, 168, 180, 72)         # 0x00100000 / 0x00200000 flurry arcs
+    elif ei in (6, 8):
+        c = rgba_u32(245, 158, 170, 78)         # 0x40000000 finisher & 0x80000000 heavy/sixfold arc
     else:
-        c = rgba_u32(28, 4, 9, 220)       # deep black-red shadow slash
+        c = rgba_u32(190, 64, 78, 0)            # silence em[2] cross ring & em[7] duplicate shadow layer
     return c, c
 
 
 def pal_spin_impact(ei: int, _dt: int, _grp: int, old0: int, _old1: int) -> Tuple[int, int]:
-    """w11_501 -> wdb_spin_impact: strip vanilla green/cyan/peach -> crimson-black vortex & sparks."""
+    """w11_501 -> wdb_spin_impact: light translucent silver-rose whirlwind streak, zero dark smoke."""
     _, _, _, a = unpack_rgba(old0)
     if ei in (0, 1, 2):
-        c = rgba_u32(245, 20, 32, a)      # inner red-crimson swirl
+        c = rgba_u32(232, 148, 160, min(a, 64))
     elif ei in (3, 4, 12):
-        c = rgba_u32(36, 5, 11, max(a, 185))  # dark black-red shadow haze
-    elif ei in (5, 7, 8):
-        c = rgba_u32(255, 34, 46, a)      # blazing blood-red core sparks
-    elif ei in (6, 13):
-        c = rgba_u32(195, 14, 24, a)      # dark crimson arcs
+        c = rgba_u32(120, 32, 42, 0)            # strip heavy shadow haze
     else:
-        # em[9,10,11] (vanilla had green 0xff89ff83 & blue 0xbffeba87!) -> deep blood sparks
-        c = rgba_u32(165, 12, 22, a)
+        c = rgba_u32(220, 118, 130, min(a, 42)) # subtle fine sparks
     return c, c
 
 
 def pal_parry_flash(ei: int, _dt: int, _grp: int, old0: int, _old1: int) -> Tuple[int, int]:
-    """cm001_520 -> wdb_parry_flash: strip vanilla Valor cyan-blue -> crimson-black cross flash."""
+    """cm001_520 -> wdb_parry_flash: heavily toned down (unused in MHW restrained profile)."""
     _, _, _, a = unpack_rgba(old0)
-    if ei == 0:
-        c = rgba_u32(255, 38, 52, a)      # bright scarlet core flash
-    elif ei == 1:
-        c = rgba_u32(36, 5, 10, max(a, 200))  # black-red shock halo
-    elif ei == 2:
-        c = rgba_u32(235, 18, 28, a)      # crimson rays
-    elif ei == 3:
-        c = rgba_u32(52, 7, 13, max(a, 165))  # dark red outer ring
-    else:
-        c = rgba_u32(215, 16, 26, a)      # crimson impact sparks
+    c = rgba_u32(245, 165, 175, min(a, 48))
     return c, c
 
 
@@ -489,12 +466,12 @@ def build_archive(w11_path: Path, out_path: Path) -> None:
         private_efls.append((dst_efl, patched_efl))
         needed_vanilla_base.update(refs)
 
-    # MRLs to receive dedicated red-black crimson material tint in CBO slot 0x6C801214
+    # MRLs: soft translucent silver-rose tint (matching MHW clean blade trails, no heavy neon bloom)
     mrl_tint_map = {
-        "effect/base/cm011_000": ((1.00, 0.22, 0.24), (0.95, 0.12, 0.16)),
-        "effect/base/cm120_005": ((0.72, 0.10, 0.14), (0.65, 0.06, 0.10)),
-        "effect/base/cm150_002": ((1.00, 0.18, 0.22), (0.90, 0.10, 0.14)),
-        "effect/base/cm150_001": ((0.95, 0.18, 0.22), (0.85, 0.10, 0.14)),
+        "effect/base/cm011_000": ((0.95, 0.72, 0.76), (0.65, 0.32, 0.38)),
+        "effect/base/cm120_005": ((0.75, 0.45, 0.50), (0.35, 0.14, 0.18)),
+        "effect/base/cm150_002": ((0.92, 0.58, 0.64), (0.55, 0.24, 0.28)),
+        "effect/base/cm150_001": ((0.90, 0.58, 0.64), (0.50, 0.22, 0.26)),
     }
 
     # Transitively resolve all MOD/MRL/EAN/TEX dependencies from w11.arc into private namespace
@@ -539,28 +516,28 @@ def build_archive(w11_path: Path, out_path: Path) -> None:
     tpl_slash = sec1_by_uid[2]
 
     pel_sec2 = [
-        # Demon Mode Activation (burst shockwave + crimson flame pillar)
-        make_pel_row(tpl_burst, "effect/world_db/wdb_demon_burst", 0x3D00, 0x00000001, (0.95, 0.95, 0.95), rate=1.10, f34=0x04000001, f38=0x00000000),
-        make_pel_row(tpl_burst, "effect/world_db/wdb_demon_burst", 0x3D01, 0x00000002, (0.85, 0.85, 0.85), rate=1.05, f34=0x04000001, f38=0x00000000),
-        # Demon / Archdemon Sustained Aura Pulse
-        make_pel_row(tpl_dash,  "effect/world_db/wdb_demon_dash",  0x3D02, 0x00000002, (0.65, 0.65, 0.65), rate=1.00, f34=0x04000001, f38=0x00000000),
-        # Demon Dash (Slipstream gust + crimson-black flash)
-        make_pel_row(tpl_dash,  "effect/world_db/wdb_demon_dash",  0x3D03, 0x00000002, (0.85, 0.85, 0.85), rate=1.20, f34=0x04000001, f38=0x00000000),
-        make_pel_row(tpl_flash, "effect/world_db/wdb_parry_flash", 0x3D04, 0x00000001, (0.55, 0.55, 0.55), rate=1.25, f34=0x00010001, f38=0x00000000),
-        # Spin Rush (小陀螺) — crimson-black vortex + sparks
-        make_pel_row(tpl_spin,  "effect/world_db/wdb_spin_impact", 0x3D05, 0x00000002, (0.75, 0.75, 0.75), rate=1.15, f34=0x04000001, f38=0x00000000),
-        make_pel_row(tpl_spin,  "effect/world_db/wdb_spin_impact", 0x3D06, 0x00000001, (0.70, 0.70, 0.70), rate=1.10, f34=0x04000001, f38=0x00000000),
-        # Demon Slash Arcs (light L/R + roundslash ring)
-        make_pel_row(tpl_slash, "effect/world_db/wdb_demon_slash", 0x3D07, 0x00000001, (0.90, 0.90, 0.90), rate=1.05, f34=0x00000001, f38=0x00000000),
-        make_pel_row(tpl_slash, "effect/world_db/wdb_demon_slash", 0x3D08, 0x00000002, (0.90, 0.90, 0.90), rate=1.05, f34=0x00000001, f38=0x00000000),
-        make_pel_row(tpl_slash, "effect/world_db/wdb_demon_slash", 0x3D09, 0x00000400, (1.00, 1.00, 1.00), rate=1.05, f34=0x00000001, f38=0x00000000),
-        # Blade Dance / Flurry (乱舞) — rapid red-black slash A/B + final rend
-        make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0A, 0x00100000, (1.00, 1.00, 1.00), rate=1.15, f34=0x00000001, f38=0x00000000),
-        make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0B, 0x00200000, (1.00, 1.00, 1.00), rate=1.15, f34=0x00000001, f38=0x00000000),
-        make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0C, 0x40000000, (1.15, 1.15, 1.15), rate=1.00, f34=0x00000001, f38=0x00000000),
-        # Heavy / Sixfold Slash & Crimson Impact Flash
-        make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0D, 0x80000000, (1.10, 1.10, 1.10), rate=1.00, f34=0x00000001, f38=0x00000000),
-        make_pel_row(tpl_flash, "effect/world_db/wdb_parry_flash",  0x3D0E, 0x00000001, (0.85, 0.85, 0.85), rate=1.05, f34=0x00010001, f38=0x00000000),
+        # Demon Mode Activation (subtle close-body mist + fine embers, radius < 0.5 body width)
+        make_pel_row(tpl_burst, "effect/world_db/wdb_demon_burst", 0x3D00, 0x00000001, (0.42, 0.42, 0.42), rate=1.15, alpha_scale=0.55, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_burst, "effect/world_db/wdb_demon_burst", 0x3D01, 0x00000002, (0.35, 0.35, 0.35), rate=1.10, alpha_scale=0.35, f34=0x04000001, f38=0x00000000),
+        # Demon / Archdemon Aura Pulse (kept minimal; disabled at runtime to match MHW)
+        make_pel_row(tpl_dash,  "effect/world_db/wdb_demon_dash",  0x3D02, 0x00000002, (0.35, 0.35, 0.35), rate=1.00, alpha_scale=0.35, f34=0x04000001, f38=0x00000000),
+        # Demon Dash (thin translucent crimson slipstream lines, no cross flash)
+        make_pel_row(tpl_dash,  "effect/world_db/wdb_demon_dash",  0x3D03, 0x00000002, (0.48, 0.48, 0.48), rate=1.25, alpha_scale=0.50, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_flash, "effect/world_db/wdb_parry_flash", 0x3D04, 0x00000001, (0.25, 0.25, 0.25), rate=1.25, alpha_scale=0.25, f34=0x00010001, f38=0x00000000),
+        # Spin Rush (clean thin translucent wind swirl)
+        make_pel_row(tpl_spin,  "effect/world_db/wdb_spin_impact", 0x3D05, 0x00000002, (0.45, 0.45, 0.45), rate=1.20, alpha_scale=0.45, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_spin,  "effect/world_db/wdb_spin_impact", 0x3D06, 0x00000001, (0.35, 0.35, 0.35), rate=1.15, alpha_scale=0.35, f34=0x04000001, f38=0x00000000),
+        # Demon Slash Arcs (thin translucent silver-rose blade trails)
+        make_pel_row(tpl_slash, "effect/world_db/wdb_demon_slash", 0x3D07, 0x00000001, (0.55, 0.55, 0.55), rate=1.15, alpha_scale=0.40, f34=0x00000001, f38=0x00000000),
+        make_pel_row(tpl_slash, "effect/world_db/wdb_demon_slash", 0x3D08, 0x00000002, (0.55, 0.55, 0.55), rate=1.15, alpha_scale=0.40, f34=0x00000001, f38=0x00000000),
+        make_pel_row(tpl_slash, "effect/world_db/wdb_demon_slash", 0x3D09, 0x00000400, (0.45, 0.45, 0.45), rate=1.15, alpha_scale=0.30, f34=0x00000001, f38=0x00000000),
+        # Blade Dance (clean thin translucent arcs, zero screen clutter)
+        make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0A, 0x00100000, (0.55, 0.55, 0.55), rate=1.20, alpha_scale=0.42, f34=0x00000001, f38=0x00000000),
+        make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0B, 0x00200000, (0.55, 0.55, 0.55), rate=1.20, alpha_scale=0.42, f34=0x00000001, f38=0x00000000),
+        make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0C, 0x40000000, (0.65, 0.65, 0.65), rate=1.10, alpha_scale=0.48, f34=0x00000001, f38=0x00000000),
+        # Heavy / Sixfold Slash (thin translucent silver-rose arc)
+        make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0D, 0x80000000, (0.60, 0.60, 0.60), rate=1.15, alpha_scale=0.45, f34=0x00000001, f38=0x00000000),
+        make_pel_row(tpl_flash, "effect/world_db/wdb_parry_flash",  0x3D0E, 0x00000001, (0.30, 0.30, 0.30), rate=1.15, alpha_scale=0.25, f34=0x00010001, f38=0x00000000),
     ]
     pel_bytes = build_pel([], [], pel_sec2)
 
