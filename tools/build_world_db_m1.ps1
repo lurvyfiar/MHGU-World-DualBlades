@@ -116,11 +116,22 @@ if ($Deploy) {
 }
 
 if ($Package) {
-    $zipPath = Join-Path $projRoot 'release\MHGU_World_DualBlades_Latest.zip'
-    $readmeTxt = Join-Path $projRoot 'docs\说明.txt'
+    $zipPath  = Join-Path $projRoot 'release\MHGU_World_DualBlades_Latest.zip'
+    $guideTxt = Join-Path $projRoot 'docs\00-安装一定记得看我.txt'
+    $tipTxt   = Join-Path $projRoot 'docs\00-已经有0-mhgu-sdk的话不需要覆盖.txt'
+    $sdkRoot  = Join-Path $projRoot 'release\0-mhgu-sdk'
+    if (-not (Test-Path -LiteralPath (Join-Path $sdkRoot 'romfs\nativeNX\plugins\mhgu-sdk.nro'))) {
+        $srcSdk = if (-not [string]::IsNullOrWhiteSpace($GameModsDir)) { Join-Path $GameModsDir '0-mhgu-sdk' } else { '' }
+        if ($srcSdk -and (Test-Path -LiteralPath $srcSdk)) {
+            Copy-Item -LiteralPath $srcSdk -Destination $sdkRoot -Recurse -Force
+        }
+    }
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-    $pkgItems = @($modRoot)
-    if (Test-Path -LiteralPath $readmeTxt) { $pkgItems += $readmeTxt }
+    $pkgItems = @()
+    if (Test-Path -LiteralPath $guideTxt) { $pkgItems += $guideTxt }
+    if (Test-Path -LiteralPath $tipTxt)   { $pkgItems += $tipTxt }
+    if (Test-Path -LiteralPath $sdkRoot)  { $pkgItems += $sdkRoot }
+    $pkgItems += $modRoot
     Compress-Archive -Path $pkgItems -DestinationPath $zipPath -CompressionLevel Optimal
     $zSize = (Get-Item -LiteralPath $zipPath).Length
     Write-Host "[PACKAGE] Created $zipPath ($zSize bytes)"

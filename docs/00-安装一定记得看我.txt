@@ -1,33 +1,48 @@
-MHGU 世界风格双剑 (MHGU_World_DualBlades) v0.3.0
-================================================
+========================================
+ MHGU 世界风格双剑 (v0.3.0) —— 安装与游玩说明
+========================================
 
-一、前置要求
-1. 游戏本体：MHGU 1.4.0（PC 版 MHGURecomp，带 Forge 2.0.0 插件环境）。
-2. 必装前置：0-mhgu-sdk（必须放入 mods\0-mhgu-sdk 并处于启用状态）。
-   ※ 本 Mod 通过 0-mhgu-sdk 注册为独立狩猎风格（Style ID 101），
-     缺少 0-mhgu-sdk 时插件会自动停用，不会生效。
-3. 可选推荐：IceborneDamageNumbers（软化后肉质 ≥45 自动显示橙色弱点伤害）。
+一、支持平台与前置
+----------------------------------------
+1. 支持平台：MHGU 1.4.0（PC 版 MHGURecomp，带 Forge 2.0.0 插件环境）。
+   ※ 不支持 Switch 实机或 yuzu / Ryujinx 模拟器。
+2. 公共前置：0-mhgu-sdk（本压缩包已附带一份实测兼容版本）。
+   ※ 0-mhgu-sdk 是独立狩猎风格与边境武器 Mod 的公共底层框架。
+   ※ 如果你的 mods 目录里**还没有** 0-mhgu-sdk，请把它和本 Mod 一起放进去；
+     如果你**已经装过** 0-mhgu-sdk，请直接忽略本包里的 0-mhgu-sdk，不要覆盖。
+3. 可选搭配：IceborneDamageNumbers（软化后肉质 ≥45 自动显示橙色弱点伤害）。
 4. 兼容性：100% 零覆盖原版 ARC 文件，不影响原版 6 种双刀风格，
    与其他武器风格 / 汉化 / UI Mod 基本无冲突。
    ※ 请勿与单独的「崛起搓背双刀」Mod 同时开启，避免搓背重复触发。
 
+
 二、安装方法
+----------------------------------------
 1. 退出游戏。
-2. 将本压缩包中的 MHGU_World_DualBlades 文件夹直接解压到游戏根目录的 mods\ 中。
-   确认最终目录结构如下（不要多套一层文件夹）：
-   <游戏根目录>\mods\MHGU_World_DualBlades\romfs\nativeNX\
-   ├── plugins\world_db_m1.nro
-   └── arc\forge\
-       ├── world_db_audio.arc
-       ├── world_db_fx.arc
-       └── world_db_mot.arc
+2. 打开游戏根目录的 mods 文件夹，把压缩包里的文件夹直接拖进去：
+   - 没装过 SDK 的玩家：拖入 `0-mhgu-sdk` 和 `MHGU_World_DualBlades` 两个文件夹；
+   - 已装过 SDK 的玩家：只拖入 `MHGU_World_DualBlades` 文件夹即可。
+   ※ 注意：不要再多套一层压缩包同名文件夹，最终结构应为：
+     ...\mods\0-mhgu-sdk\romfs\nativeNX\plugins\mhgu-sdk.nro
+     ...\mods\MHGU_World_DualBlades\romfs\nativeNX\plugins\world_db_m1.nro
+     ...\mods\MHGU_World_DualBlades\romfs\nativeNX\arc\forge\world_db_audio.arc
+     ...\mods\MHGU_World_DualBlades\romfs\nativeNX\arc\forge\world_db_fx.arc
+     ...\mods\MHGU_World_DualBlades\romfs\nativeNX\arc\forge\world_db_mot.arc
 3. 启动游戏（mhgurecomp.exe）。
    若使用游戏内 Mods 列表或手动编辑 mods\load_order.txt，
    请确保 0-mhgu-sdk 与 MHGU_World_DualBlades 均已启用，且本 Mod 排在 0-mhgu-sdk 之后。
 4. 装备双刀，在装备箱「更改风格・狩技」中选择独立风格「世界风格双剑」即可使用。
    （游戏内「猎人笔记 → 武器操作指南」也可查看操作说明。）
 
-三、核心出招与机制速查
+
+三、更新与卸载
+----------------------------------------
+- 更新：先删除旧的 mods\MHGU_World_DualBlades 文件夹，再放入新版文件夹（不建议直接覆盖）。
+- 卸载：先在装备箱切回原版狩猎风格并保存，退出游戏后删除 mods\MHGU_World_DualBlades 即可。
+
+
+四、核心出招与机制速查
+----------------------------------------
 - 鬼人化开关：R / ZR（进出鬼人化 0 耐力消耗，攻击后摇可瞬切）。
 - 鬼人轻斩连段：鬼人 X → 鬼人反手斩 → 二连 / 六连斩（末段可循环）。
 - 鬼人小陀螺与回旋斩：鬼人 / 鬼人强化 A → 小陀螺突进 → 左右回旋斩 / 二回旋斩
@@ -46,12 +61,11 @@ MHGU 世界风格双剑 (MHGU_World_DualBlades) v0.3.0
      · 自动触发弱点特效（痛击）与橙色弱点伤害数字；
      · 软化部位附带半透明白色三道爪痕标记（零闪烁，可在 Forge 菜单开关与调大小）。
 
-四、游戏内设置（Forge ImGui 菜单）
+
+五、游戏内设置（Forge ImGui 菜单）
+----------------------------------------
 打开 Forge 菜单找到「世界风格双剑 (独立风格 / World Dual Blades)」即可实时调整：
 - 鬼人滑步距离倍率（1.00x–3.00x，默认 1.50x）
 - 启用软化部位白色爪痕标记（3分钟/零闪烁）与爪痕大小倍率（0.60x–1.60x）
 - 鬼人耐力消耗 / 鬼人槽获取与衰减倍率
 - 战斗 HUD 显示开关
-
-五、卸载方法
-先在装备箱切回原版狩猎风格并保存，退出游戏后删除 mods\MHGU_World_DualBlades 目录即可。
