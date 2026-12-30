@@ -117,8 +117,11 @@ if ($Deploy) {
 
 if ($Package) {
     $zipPath = Join-Path $projRoot 'release\MHGU_World_DualBlades_Latest.zip'
+    $readmeTxt = Join-Path $projRoot 'docs\说明.txt'
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-    Compress-Archive -Path $modRoot -DestinationPath $zipPath -CompressionLevel Optimal
+    $pkgItems = @($modRoot)
+    if (Test-Path -LiteralPath $readmeTxt) { $pkgItems += $readmeTxt }
+    Compress-Archive -Path $pkgItems -DestinationPath $zipPath -CompressionLevel Optimal
     $zSize = (Get-Item -LiteralPath $zipPath).Length
     Write-Host "[PACKAGE] Created $zipPath ($zSize bytes)"
 }
