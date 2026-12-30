@@ -125,7 +125,7 @@ function main() {
     throw new Error(`Missing required dynamic table entries (hash=${hash}, symtab=${symtab}, strtab=${strtab}, strsz=${strsz})`);
   }
   const nsyms = nro.readUInt32LE(hash + 4);
-  const known = loadKnownImports(path.resolve(__dirname, '..', 'ref'));
+  const known = loadKnownImports(process.env.MHGU_FORGE_REF_DIR || path.resolve(__dirname, '..', 'ref'));
   const imports = [];
   const exportsList = [];
   const unknownImports = [];

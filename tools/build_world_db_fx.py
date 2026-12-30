@@ -44,6 +44,7 @@ MRL_CBO_SLOT_RGB1 = 0x6C801214
 
 PRIVATE_PEL_PATH = "effect/pel/pl/world_db_fx"
 PRIVATE_PREFIX = "effect/world_db/"
+TENDER_PREFIX = "effect/wdb_td/"
 VANILLA_BASE_PREFIX = "effect/base/"
 
 DEFAULT_W11_ARC = Path(
@@ -177,11 +178,12 @@ def rewrite_efl_paths_and_recolor(
     dst_name: str,
     palette_fn,
     audit_log: List[str],
+    dst_prefix_win: str = "effect\\world_db\\",
 ) -> Tuple[bytes, List[str]]:
     """
     1. Validate EFL\0 v0x20120306 header & payload length.
     2. Rewrite every `effect\\base\\*` fixed 64-byte string slot in-place to
-       `effect\\world_db\\*` so dependencies never collide with vanilla ARC cache.
+       `dst_prefix_win` so dependencies never collide with vanilla ARC cache.
     3. Recolor every emitter's `drawOff + 0x48` and `drawOff + 0x4C` uint32 RGBA
        (`0xAABBGGRR`) via `palette_fn(emitter_idx, draw_type, grp_mask, old_c0, old_c1)`.
     """
@@ -207,7 +209,7 @@ def rewrite_efl_paths_and_recolor(
             raise ValueError(f"{dst_name}: unterminated or oversized string at 0x{idx:x}")
         old_s = buf[idx:end].decode("ascii")
         rel_leaf = old_s[len("effect\\base\\") :]
-        new_s = "effect\\world_db\\" + rel_leaf
+        new_s = dst_prefix_win + rel_leaf
         new_b = new_s.encode("ascii")
         # Verify target zero-padded capacity without touching non-zero bytes
         avail = end - idx
@@ -262,11 +264,12 @@ def rewrite_mrl_paths_and_tint(
     tint_diffuse: Tuple[float, float, float] | None,
     tint_emissive: Tuple[float, float, float] | None,
     audit_log: List[str],
+    dst_prefix_win: str = "effect\\world_db\\",
 ) -> Tuple[bytes, List[str]]:
     """
     1. Validate MRL\0 v34 header.
-    2. Rewrite texTable entries `effect\\base\\*` -> `effect\\world_db\\*` (64-byte slots).
-    3. Optionally apply red-black crimson tint to CBO slot `0x6C801214`:
+    2. Rewrite texTable entries `effect\\base\\*` -> `dst_prefix_win` (64-byte slots).
+    3. Optionally apply tint to CBO slot `0x6C801214`:
        - +0x00..+0x08 (`f[0..2]` diffuse RGB, preserving `f[3]` alpha)
        - +0x10..+0x18 (`f[4..6]` emissive/rim RGB, verified at SetRGB1 +0x53B054)
     """
@@ -284,7 +287,7 @@ def rewrite_mrl_paths_and_tint(
         old_s = buf[path_off : path_off + 64].split(b"\0")[0].decode("ascii")
         if old_s.startswith("effect\\base\\"):
             leaf = old_s[len("effect\\base\\") :]
-            new_s = "effect\\world_db\\" + leaf
+            new_s = dst_prefix_win + leaf
             new_b = new_s.encode("ascii")
             if len(new_b) >= 64:
                 raise ValueError(f"{norm_dst_name}: MRL tex path >= 64B: {new_s}")
@@ -411,6 +414,34 @@ def pal_parry_flash(ei: int, _dt: int, _grp: int, old0: int, _old1: int) -> Tupl
     return c, c
 
 
+# ---------------------------------------------------------------------------
+# Tenderized Part Palettes (Luminous Amber-Gold Mist + Bright White-Gold Sparks)
+# Zero black smoke so tenderized parts stay unmistakable even on Hyper monsters.
+# ---------------------------------------------------------------------------
+
+def pal_tender_aura(ei: int, _dt: int, grp: int, _old0: int, _old1: int) -> Tuple[int, int]:
+    """w11_500 -> wdb_tender_aura: single clean translucent white glow only (zero sparks/swirl/smoke)."""
+    if grp == 1 and ei == 3:
+        # Keep ONLY em[3] soft circular center glow in pure translucent white
+        c = rgba_u32(255, 255, 255, 76)
+    else:
+        # Silence all dynamic sparks, embers, mist swirls, and grp=2 bursts
+        c = rgba_u32(255, 255, 255, 0)
+    return c, c
+
+
+def pal_tender_burst(_ei: int, _dt: int, _grp: int, _old0: int, _old1: int) -> Tuple[int, int]:
+    """w11_501 -> wdb_tender_burst: silenced (no dynamic burst)."""
+    c = rgba_u32(255, 255, 255, 0)
+    return c, c
+
+
+def pal_tender_flash(_ei: int, _dt: int, _grp: int, _old0: int, _old1: int) -> Tuple[int, int]:
+    """cm001_520 -> wdb_tender_flash: silenced (no dynamic flash)."""
+    c = rgba_u32(255, 255, 255, 0)
+    return c, c
+
+
 def make_pel_row(
     template_row: dict,
     efl_path: str,
@@ -450,6 +481,7 @@ def build_archive(w11_path: Path, out_path: Path) -> None:
     audit_log: List[str] = []
     private_efls: List[Tuple[str, bytes]] = []
     needed_vanilla_base: set[str] = set()
+    needed_tender_base: set[str] = set()
 
     efl_specs = [
         ("effect/world_db/wdb_demon_burst", "effect/pl/w11/w11_500", pal_demon_burst),
@@ -462,9 +494,25 @@ def build_archive(w11_path: Path, out_path: Path) -> None:
 
     for dst_efl, src_efl, pal_fn in efl_specs:
         raw_efl = w11[(src_efl, KIND_EFL)][1]
-        patched_efl, refs = rewrite_efl_paths_and_recolor(raw_efl, dst_efl, pal_fn, audit_log)
+        patched_efl, refs = rewrite_efl_paths_and_recolor(
+            raw_efl, dst_efl, pal_fn, audit_log, dst_prefix_win="effect\\world_db\\"
+        )
         private_efls.append((dst_efl, patched_efl))
         needed_vanilla_base.update(refs)
+
+    tender_efl_specs = [
+        ("effect/wdb_td/wdb_tender_aura", "effect/pl/w11/w11_500", pal_tender_aura),
+        ("effect/wdb_td/wdb_tender_burst", "effect/pl/w11/w11_501", pal_tender_burst),
+        ("effect/wdb_td/wdb_tender_flash", "effect/cm/cm001_520", pal_tender_flash),
+    ]
+
+    for dst_efl, src_efl, pal_fn in tender_efl_specs:
+        raw_efl = w11[(src_efl, KIND_EFL)][1]
+        patched_efl, refs = rewrite_efl_paths_and_recolor(
+            raw_efl, dst_efl, pal_fn, audit_log, dst_prefix_win="effect\\wdb_td\\"
+        )
+        private_efls.append((dst_efl, patched_efl))
+        needed_tender_base.update(refs)
 
     # MRLs: soft translucent silver-rose tint (matching MHW clean blade trails, no heavy neon bloom)
     mrl_tint_map = {
@@ -474,39 +522,49 @@ def build_archive(w11_path: Path, out_path: Path) -> None:
         "effect/base/cm150_001": ((0.90, 0.58, 0.64), (0.50, 0.22, 0.26)),
     }
 
-    # Transitively resolve all MOD/MRL/EAN/TEX dependencies from w11.arc into private namespace
+    # Tenderized MRLs: pure neutral translucent white
+    tender_mrl_tint_map = {
+        "effect/base/cm150_002": ((1.00, 1.00, 1.00), (0.85, 0.85, 0.85)),
+        "effect/base/cm150_001": ((1.00, 1.00, 1.00), (0.85, 0.85, 0.85)),
+    }
+
+    # Transitively resolve all MOD/MRL/EAN/TEX dependencies from w11.arc into private namespaces
     dep_entries: Dict[Tuple[str, int], bytes] = {}
-    queue = sorted(needed_vanilla_base)
-    seen: set[str] = set()
 
-    while queue:
-        src_norm = queue.pop(0)
-        if src_norm in seen:
-            continue
-        seen.add(src_norm)
-        if not src_norm.startswith(VANILLA_BASE_PREFIX):
-            raise ValueError(f"Unexpected non-base dependency path: {src_norm}")
-        dst_norm = PRIVATE_PREFIX + src_norm[len(VANILLA_BASE_PREFIX) :]
-
-        matched_any = False
-        for (n, kind), (_flags, data) in w11.items():
-            if n != src_norm:
+    def resolve_namespace(seed_refs: set[str], dst_prefix: str, dst_prefix_win: str, tint_map: dict) -> None:
+        queue = sorted(seed_refs)
+        seen: set[str] = set()
+        while queue:
+            src_norm = queue.pop(0)
+            if src_norm in seen:
                 continue
-            matched_any = True
-            if kind == KIND_MRL:
-                t_diff, t_emis = mrl_tint_map.get(src_norm, (None, None))
-                patched_mrl, tex_refs = rewrite_mrl_paths_and_tint(
-                    data, dst_norm, t_diff, t_emis, audit_log
-                )
-                dep_entries[(dst_norm, kind)] = patched_mrl
-                for tr in tex_refs:
-                    if tr not in seen:
-                        queue.append(tr)
-            else:
-                dep_entries[(dst_norm, kind)] = data
+            seen.add(src_norm)
+            if not src_norm.startswith(VANILLA_BASE_PREFIX):
+                raise ValueError(f"Unexpected non-base dependency path: {src_norm}")
+            dst_norm = dst_prefix + src_norm[len(VANILLA_BASE_PREFIX) :]
 
-        if not matched_any:
-            raise FileNotFoundError(f"Dependency {src_norm} missing from {w11_path}")
+            matched_any = False
+            for (n, kind), (_flags, data) in w11.items():
+                if n != src_norm:
+                    continue
+                matched_any = True
+                if kind == KIND_MRL:
+                    t_diff, t_emis = tint_map.get(src_norm, (None, None))
+                    patched_mrl, tex_refs = rewrite_mrl_paths_and_tint(
+                        data, dst_norm, t_diff, t_emis, audit_log, dst_prefix_win=dst_prefix_win
+                    )
+                    dep_entries[(dst_norm, kind)] = patched_mrl
+                    for tr in tex_refs:
+                        if tr not in seen:
+                            queue.append(tr)
+                else:
+                    dep_entries[(dst_norm, kind)] = data
+
+            if not matched_any:
+                raise FileNotFoundError(f"Dependency {src_norm} missing from {w11_path}")
+
+    resolve_namespace(needed_vanilla_base, PRIVATE_PREFIX, "effect\\world_db\\", mrl_tint_map)
+    resolve_namespace(needed_tender_base, TENDER_PREFIX, "effect\\wdb_td\\", tender_mrl_tint_map)
 
     # Build private PEL `effect/pel/pl/world_db_fx` (all entries in sec2, boneId = 0xFFFF)
     tpl_burst = sec2_by_uid[500]
@@ -538,6 +596,17 @@ def build_archive(w11_path: Path, out_path: Path) -> None:
         # Heavy / Sixfold Slash (thin translucent silver-rose arc)
         make_pel_row(tpl_slash, "effect/world_db/wdb_flurry_slash", 0x3D0D, 0x80000000, (0.60, 0.60, 0.60), rate=1.15, alpha_scale=0.45, f34=0x00000001, f38=0x00000000),
         make_pel_row(tpl_flash, "effect/world_db/wdb_parry_flash",  0x3D0E, 0x00000001, (0.30, 0.30, 0.30), rate=1.15, alpha_scale=0.25, f34=0x00010001, f38=0x00000000),
+        # Tenderized Monster Part VFX (Clean Static Translucent White Glow, 3 Scale Tiers)
+        make_pel_row(tpl_spin,  "effect/wdb_td/wdb_tender_burst",   0x3D0F, 0x00000002, (0.40, 0.40, 0.40), rate=1.00, alpha_scale=0.00, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_spin,  "effect/wdb_td/wdb_tender_burst",   0x3D10, 0x00000002, (0.56, 0.56, 0.56), rate=1.00, alpha_scale=0.00, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_spin,  "effect/wdb_td/wdb_tender_burst",   0x3D11, 0x00000002, (0.78, 0.78, 0.78), rate=1.00, alpha_scale=0.00, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_burst, "effect/wdb_td/wdb_tender_aura",    0x3D12, 0x00000001, (0.46, 0.46, 0.46), rate=0.65, alpha_scale=0.42, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_burst, "effect/wdb_td/wdb_tender_aura",    0x3D13, 0x00000001, (0.68, 0.68, 0.68), rate=0.65, alpha_scale=0.46, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_burst, "effect/wdb_td/wdb_tender_aura",    0x3D14, 0x00000001, (0.96, 0.96, 0.96), rate=0.65, alpha_scale=0.50, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_burst, "effect/wdb_td/wdb_tender_aura",    0x3D15, 0x00000002, (0.46, 0.46, 0.46), rate=0.65, alpha_scale=0.00, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_burst, "effect/wdb_td/wdb_tender_aura",    0x3D16, 0x00000002, (0.68, 0.68, 0.68), rate=0.65, alpha_scale=0.00, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_burst, "effect/wdb_td/wdb_tender_aura",    0x3D17, 0x00000002, (0.96, 0.96, 0.96), rate=0.65, alpha_scale=0.00, f34=0x04000001, f38=0x00000000),
+        make_pel_row(tpl_flash, "effect/wdb_td/wdb_tender_flash",   0x3D18, 0x00000001, (0.44, 0.44, 0.44), rate=1.00, alpha_scale=0.00, f34=0x00010001, f38=0x00000000),
     ]
     pel_bytes = build_pel([], [], pel_sec2)
 

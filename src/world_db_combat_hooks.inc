@@ -101,12 +101,14 @@ static bool g_hook_cam_fin_ok     = false;
 __attribute__((pcs("aapcs-vfp")))
 static void detour_set_motion_speed(void *actor, float speed_s0) {
     if (g_cfg_enable && g_cfg_m3_mot_on &&
-        wdb_valid_p(actor) && actor == get_local_player() &&
-        wdb_shared_state.style_active && speed_s0 > 0.001f) {
+        wdb_active_for(actor) && speed_s0 > 0.001f) {
         uint16_t grp = *(const volatile uint16_t *)((const uint8_t *)actor + UPL_ACTION_GROUP);
         uint16_t act = *(const volatile uint16_t *)((const uint8_t *)actor + UPL_ACTION_ID);
         float target_speed = get_target_motion_speed(actor, grp, act);
+        g_native_speed = speed_s0;
         speed_s0 *= target_speed;
+        g_dbg_cur_speed = speed_s0;
+        g_speed_override_active = speed_s0 != g_native_speed;
     }
     g_orig_set_motion_speed(actor, speed_s0);
 }
@@ -123,7 +125,7 @@ static uintptr_t detour_play_layer(void *pl, uint32_t layer, uint32_t motion_id,
                                    uint32_t flags, float blend, float start, float speed) {
     if (g_cfg_enable && g_cfg_world_mbd_on && g_cfg_m3_mot_on &&
         layer == 0u && motion_id >= 5000u && motion_id < 5256u &&
-        wdb_valid_p(pl) && pl == get_local_player() && wdb_shared_state.style_active) {
+        wdb_active_for(pl)) {
         uint32_t slot = wdb_peek_retargeted_slot(pl, motion_id);
         if (slot != 0u) {
             uint16_t target_mhw = wdb_mhw_from_slot((uint8_t)slot);
@@ -164,26 +166,40 @@ static uintptr_t detour_play_layer(void *pl, uint32_t layer, uint32_t motion_id,
 static float g_floor_last_frame = -1.0f;
 
 static uint32_t detour_update_floor(void *pl, uint32_t b, uint32_t c, uint32_t d) {
-    if (g_cfg_enable && g_cfg_world_trans_on && g_cfg_m3_mot_on &&
-        wdb_valid_p(pl) && pl == get_local_player() && wdb_shared_state.style_active) {
+    if (wdb_pos_lock_active(pl)) {
+        uint32_t s0 = *(const volatile uint32_t *)((const uint8_t *)pl + 0x3cu);
+        uint32_t s1 = *(const volatile uint32_t *)((const uint8_t *)pl + 0x40u);
+        uint32_t s2 = *(const volatile uint32_t *)((const uint8_t *)pl + 0x44u);
+        uint32_t s3 = *(const volatile uint32_t *)((const uint8_t *)pl + 0x48u);
+        uint32_t ret = g_orig_update_floor(pl, b, c, d);
+        *(volatile uint32_t *)((uint8_t *)pl + 0x3cu) = s0;
+        *(volatile uint32_t *)((uint8_t *)pl + 0x40u) = s1;
+        *(volatile uint32_t *)((uint8_t *)pl + 0x44u) = s2;
+        *(volatile uint32_t *)((uint8_t *)pl + 0x48u) = s3;
+        return ret;
+    }
+    if (g_cfg_enable && g_cfg_m3_mot_on && wdb_active_for(pl)) {
         uint32_t cslot = wdb_get_active_custom_slot(pl);
         if (cslot != 0u) {
             uint16_t mhw = wdb_mhw_from_slot((uint8_t)cslot);
             const WdbMhwClipDesc *clip = wdb_mhw_find_clip(mhw);
-            if (clip) {
+            bool is_demon_dash = (mhw == 20u || mhw == 21u || mhw == 22u || mhw == 39u);
+            if (clip && (g_cfg_world_trans_on || is_demon_dash)) {
                 float anim_f = get_anim_frame(pl);
                 if (anim_f >= 0.5f && anim_f != g_floor_last_frame) {
                     g_floor_last_frame = anim_f;
                     float rz = 1.0f, rx = 1.0f;
                     wdb_mhw_eval_trans(clip, anim_f, &rz, &rx);
-                    /* Link user dash-distance slider cleanly on top of MHW's 2.0x/1.6x dash trans rates
-                     * (at default 1.50x slider, user_mult = 1.00 -> exact MHW 430.8cm fwd / 320cm side) */
-                    if (mhw == 20u || mhw == 21u || mhw == 22u || mhw == 39u) {
-                        float user_mult = clampf(g_cfg_dash_dist_scale / 1.50f, 0.65f, 1.40f);
-                        rz *= user_mult;
-                        rx *= user_mult;
+                    if (is_demon_dash) {
+                        /* Scale MHW Demon Dash root-motion directly by g_cfg_dash_dist_scale:
+                         * 1.00x = raw MHW base (Z=2.0 / X=1.6 / B=2.2),
+                         * 1.50x (default) = 2.10x boost -> MHGU Evade Extender distance,
+                         * up to 3.00x slider for user tuning. */
+                        float dash_boost = 1.0f + (clampf(g_cfg_dash_dist_scale, 1.0f, 3.0f) - 1.0f) * 2.2f;
+                        rz *= dash_boost;
+                        rx *= dash_boost;
                     }
-                    /* Only adjust when MHW clip specifies non-1.0 translation scaling */
+                    /* Only adjust when clip specifies non-1.0 translation scaling */
                     if (rz < 0.99f || rz > 1.01f || rx < 0.99f || rx > 1.01f) {
                         uint16_t yaw = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_MODEL_YAW);
                         float fx = wdb_sin_u16(yaw);
@@ -222,9 +238,9 @@ static uint32_t detour_update_floor(void *pl, uint32_t b, uint32_t c, uint32_t d
 static void detour_contact_stop(void *mgr, void *attack) {
     g_orig_contact_stop(mgr, attack);
 
-    if (!g_cfg_enable || !wdb_valid_p(attack) || !wdb_shared_state.style_active) return;
+    if (!wdb_valid_p(attack)) return;
     void *pl = get_local_player();
-    if (!wdb_valid_p(pl)) return;
+    if (!wdb_active_for(pl)) return;
 
     uint32_t owner_u32 = *(const volatile uint32_t *)((const uint8_t *)attack + 0x70u);
     if (owner_u32 != (uint32_t)(uintptr_t)pl) return;
@@ -254,11 +270,11 @@ static void detour_contact_stop(void *mgr, void *attack) {
         volatile float *p_hs_b = (volatile float *)((uint8_t *)pl + UPL_TRUE_HITSTOP_B);
         float target_f = ap->hitstop_sec * 60.0f;
         if (*p_hs_a > 0.0f) {
-            *p_hs_a = target_f;
-            *p_hs_b = 0.0f;
+            wdb_override_float(&g_hitstop_override[0], p_hs_a, target_f);
+            wdb_override_float(&g_hitstop_override[1], p_hs_b, 0.0f);
             g_mhw_rt.hitstop_override_count++;
         } else if (*p_hs_b > 0.0f) {
-            *p_hs_b = target_f;
+            wdb_override_float(&g_hitstop_override[1], p_hs_b, target_f);
             g_mhw_rt.hitstop_override_count++;
         }
     }
@@ -320,6 +336,16 @@ typedef struct WdbCameraState {
 } WdbCameraState;
 
 static WdbCameraState g_wdb_cam = {0};
+
+typedef struct WdbProjCam {
+    float    eye[3];
+    float    tgt[3];
+    float    fov_deg;
+    uint32_t frame;
+    uint8_t  valid;
+} WdbProjCam;
+
+static WdbProjCam g_wdb_proj_cam = {0};
 
 static void wdb_cam_reset_all(void) {
     g_wdb_cam.active_view  = 0xFFu;
@@ -396,12 +422,27 @@ static void detour_cam_prepare(void *camera) {
 static void detour_cam_finish(void *camera) {
     g_orig_cam_finish(camera);
 
-    if (!g_cfg_enable || (!g_cfg_world_camera_on && !g_cfg_world_shake_on) || !wdb_valid_p(camera)) {
+    if (!wdb_valid_p(camera)) {
         return;
     }
     void *pl = get_local_player();
     void *owner = (void *)(uintptr_t)(*(const volatile uint32_t *)((const uint8_t *)camera + CAM_OWNER_PL));
-    if (!wdb_valid_p(pl) || owner != pl || !wdb_shared_state.style_active) return;
+    if (owner != pl || !wdb_active_for(pl)) return;
+
+    /* Snapshot active quest camera for 3D->2D world projections (e.g., tenderized claw scars) */
+    g_wdb_proj_cam.eye[0]  = *(const volatile float *)((const uint8_t *)camera + CAM_EYE_X);
+    g_wdb_proj_cam.eye[1]  = *(const volatile float *)((const uint8_t *)camera + CAM_EYE_Y);
+    g_wdb_proj_cam.eye[2]  = *(const volatile float *)((const uint8_t *)camera + CAM_EYE_Z);
+    g_wdb_proj_cam.tgt[0]  = *(const volatile float *)((const uint8_t *)camera + CAM_TGT_X);
+    g_wdb_proj_cam.tgt[1]  = *(const volatile float *)((const uint8_t *)camera + CAM_TGT_Y);
+    g_wdb_proj_cam.tgt[2]  = *(const volatile float *)((const uint8_t *)camera + CAM_TGT_Z);
+    g_wdb_proj_cam.fov_deg = *(const volatile float *)((const uint8_t *)camera + CAM_FOV);
+    g_wdb_proj_cam.frame   = g_frame_seq;
+    g_wdb_proj_cam.valid   = 1u;
+
+    if (!g_cfg_enable || (!g_cfg_world_camera_on && !g_cfg_world_shake_on)) {
+        return;
+    }
 
     float sim_d = *(const volatile float *)((const uint8_t *)pl + UPL_SIM_DELTA);
     float dt = (sim_d > 0.0f && sim_d < 10.0f) ? (sim_d / 60.0f) : (1.0f / 60.0f);
@@ -480,6 +521,10 @@ static void detour_cam_finish(void *camera) {
     *(volatile float *)((uint8_t *)camera + CAM_TGT_Y) = nty;
     *(volatile float *)((uint8_t *)camera + CAM_TGT_Z) = ntz;
     g_wdb_cam.applied = 1u;
+
+    g_wdb_proj_cam.eye[0]  = nx;  g_wdb_proj_cam.eye[1]  = ny;  g_wdb_proj_cam.eye[2]  = nz;
+    g_wdb_proj_cam.tgt[0]  = ntx; g_wdb_proj_cam.tgt[1]  = nty; g_wdb_proj_cam.tgt[2]  = ntz;
+    g_wdb_proj_cam.fov_deg = new_fov;
 }
 
 /* ============================================================================
@@ -574,7 +619,7 @@ static void wdb_mhw_timeline_av_tick(void *pl, const WdbMhwClipDesc *clip, float
     if (tl->super_armor > 0.5f || (clip->mhw_slot == 111u && anim_f < 250.0f)) {
         float sa_f = (clip->mhw_slot == 111u) ? 260.0f : (tl->super_armor * 12.0f);
         volatile float *p_sa = (volatile float *)((uint8_t *)pl + UPL_FLURRY_SUPERARMOR);
-        if (*p_sa < sa_f) *p_sa = sa_f;
+        if (*p_sa < sa_f) wdb_override_float(&g_armor_override, p_sa, sa_f);
     }
 
     /* E3: Action-level weapon camera shake (mCameraShakePage==1 -> wp02_shake.csk) */

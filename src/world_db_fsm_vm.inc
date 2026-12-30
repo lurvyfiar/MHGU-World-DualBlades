@@ -156,8 +156,10 @@ static uint8_t wdb_mhw_fsm_id_from_slot(uint16_t mhw_slot) {
         case 12u:  return 18u; /* 回避L */
         case 13u:  return 19u; /* 回避R */
         case 28u:  return 62u; /* 弾かれ2 */
-        case 332u: return 70u; /* 繋ぎ：右回転 */
-        case 333u: return 71u; /* 繋ぎ：左回転 */
+        case 329u: case 330u: case 342u: case 343u: return 69u; /* Clutch claw attack and attached subphases */
+        case 331u: case 344u: return 78u; /* Landing */
+        case 332u: return 74u; /* Right spin bridge */
+        case 333u: return 75u; /* Left spin bridge */
         case 59u:  return 24u; /* ジャンプ中(抜刀中) */
         default:   return 0u;  /* 待機2 */
     }
@@ -227,7 +229,6 @@ static bool wdb_mhw_resolve_fsm_target(void *pl, uint8_t fsm_id, uint16_t cur_gr
                                        bool demon, bool arch,
                                        uint16_t *out_grp, uint16_t *out_act, uint16_t *out_mhw_slot) {
     const WdbMhwFsmNode *nd = wdb_mhw_find_fsm_node(fsm_id);
-    if (!nd) return false;
 
     /* Alternate carrier action when chaining consecutive attacks so MHGU always runs phase-0 motion bind */
     uint16_t alt_x = (cur_grp == W11_GRP_WEAPON && cur_act == W11_ACT_DEMON_SLASH_1)
@@ -236,6 +237,22 @@ static bool wdb_mhw_resolve_fsm_target(void *pl, uint8_t fsm_id, uint16_t cur_gr
                      ? W11_ACT_NORM_SLASH_2 : W11_ACT_NORM_SLASH_1;
     uint16_t alt_a = (cur_grp == W11_GRP_WEAPON && cur_act == W11_ACT_ARCH_SLASH_1)
                      ? W11_ACT_ARCH_SLASH_2 : W11_ACT_ARCH_SLASH_1;
+
+    /* Iceborne's node numbers are outside the generated base-World table.
+     * Only the claw controller routes these nodes. */
+    uint16_t claw_slot = 0u;
+    switch (fsm_id) {
+        case 69u: claw_slot = 329u; break;
+        case 74u: claw_slot = 332u; break;
+        case 75u: claw_slot = 333u; break;
+        case 78u: claw_slot = 344u; break;
+    }
+    if (claw_slot) {
+        if (!demon || !wdb_active_for(pl)) return false;
+        *out_grp = W11_GRP_WEAPON; *out_act = alt_x; *out_mhw_slot = claw_slot;
+        return true;
+    }
+    if (!nd) return false;
 
     switch (fsm_id) {
         case 1u:  /* 二段斬り (101) */
@@ -369,13 +386,9 @@ static bool wdb_mhw_resolve_fsm_target(void *pl, uint8_t fsm_id, uint16_t cur_gr
     }
 }
 
-/* Dispatch a specific MHW slot through MHGU change_action + pending MBD bind */
-static bool wdb_mhw_dispatch_fsm_node(void *pl, uint8_t target_fsm_id, uint16_t cur_grp, uint16_t cur_act,
-                                      bool demon, bool arch) {
-    uint16_t grp = 0u, act = 0u, mhw_slot = 0u;
-    if (!wdb_mhw_resolve_fsm_target(pl, target_fsm_id, cur_grp, cur_act, demon, arch, &grp, &act, &mhw_slot)) {
-        return false;
-    }
+/* Dispatch a resolved MHW slot through MHGU change_action + pending MBD bind. */
+static bool wdb_mhw_dispatch_clip(void *pl, uint8_t target_fsm_id, uint16_t grp, uint16_t act,
+                                  uint16_t mhw_slot, bool demon) {
     const WdbMhwFsmNode *nd = wdb_mhw_find_fsm_node(target_fsm_id);
     uint16_t prev_mhw = g_mhw_rt.cur_mhw_slot;
     uint16_t old_pending = g_mhw_rt.pending_mhw_slot;
@@ -394,7 +407,8 @@ static bool wdb_mhw_dispatch_fsm_node(void *pl, uint8_t target_fsm_id, uint16_t 
     else if (mhw_slot == 129u) g_wdb_demon_x_stage = 3u;
     else                       g_wdb_demon_x_stage = 0u;
 
-    uint32_t cd = (nd && nd->is_link) ? 2u : 4u;
+    bool link = (nd && nd->is_link) || target_fsm_id == 74u || target_fsm_id == 75u;
+    uint32_t cd = link ? 2u : 4u;
     if (mhw_slot == 111u) cd = 8u;
 
     if (dispatch_world_action(pl, grp, act, 0u, cd)) {
@@ -412,7 +426,7 @@ static bool wdb_mhw_dispatch_fsm_node(void *pl, uint8_t target_fsm_id, uint16_t 
         g_mhw_rt.hit_atk_hand[1]   = 0xFFu;
         g_mhw_rt.fsm_step_count++;
 
-        if (nd && nd->is_link) {
+        if (link) {
             /* LinkMotion node: remember its single unconditional/state target for seamless bridge */
             g_mhw_rt.link_next_fsm = 0xFFu;
             g_mhw_rt.link_bridge_count++;
@@ -449,6 +463,13 @@ static bool wdb_mhw_dispatch_fsm_node(void *pl, uint8_t target_fsm_id, uint16_t 
     g_mhw_rt.pending_seq      = old_pseq;
     g_wdb_demon_x_stage       = old_stage;
     return false;
+}
+
+static bool wdb_mhw_dispatch_fsm_node(void *pl, uint8_t target_fsm_id, uint16_t cur_grp, uint16_t cur_act,
+                                      bool demon, bool arch) {
+    uint16_t grp = 0u, act = 0u, mhw_slot = 0u;
+    return wdb_mhw_resolve_fsm_target(pl,target_fsm_id,cur_grp,cur_act,demon,arch,&grp,&act,&mhw_slot) &&
+           wdb_mhw_dispatch_clip(pl,target_fsm_id,grp,act,mhw_slot,demon);
 }
 
 /* B3: Capture raw physical button pulses into MHW two-stage input buffer (gated by even BUF bits) */
@@ -543,9 +564,9 @@ static bool wdb_mhw_try_fsm_step(void *pl, uint16_t grp, uint16_t act,
     uint16_t stick_m = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_STICK_MAG);
     float anim_f = get_anim_frame(pl);
 
-    if (air == 0u) {
-        g_mhw_rt.used_air_demon = 0u;
-    }
+    /* Aerial actions have their own contact-driven controller. */
+    if (air != 0u) return false;
+    g_mhw_rt.used_air_demon = 0u;
 
     /* Check if currently playing a MHW custom slot */
     uint32_t active_cslot = wdb_get_active_custom_slot(pl);
@@ -644,8 +665,7 @@ static bool wdb_mhw_try_fsm_step(void *pl, uint16_t grp, uint16_t act,
     else       props |= (1ull << WDB_PROP_NOT_DEMON);
     if (arch && gauge > 0) props |= (1ull << WDB_PROP_ARCHDEMON);
     if (act_end) props |= (1ull << WDB_PROP_ACT_END);
-    if (air == 0u) props |= (1ull << WDB_PROP_LANDED);
-    else           props |= (1ull << WDB_PROP_FALLING);
+    props |= (1ull << WDB_PROP_LANDED);
     if (stam < 5.0f) props |= (1ull << WDB_PROP_STAMINA_OUT);
     if (g_mhw_rt.used_air_demon == 0u) props |= (1ull << WDB_PROP_NOT_PREV_AIR_DEMON);
     if (half_l) props |= (1ull << WDB_PROP_STICK_LEFT);
@@ -701,15 +721,25 @@ static bool wdb_mhw_try_fsm_step(void *pl, uint16_t grp, uint16_t act,
             return false;
         }
         if (g_cfg_quick_demon_toggle && !is_demon_toggle_anim(grp, act)) {
+            if (!demon) {
+                int32_t r_dst = wdb_mhw_fsm_select(cur_fsm, props);
+                uint8_t enter_node = (r_dst == 4) ? 4u : 22u;
+                if (wdb_mhw_dispatch_fsm_node(pl, enter_node, grp, act, demon, arch)) {
+                    g_toggle_cooldown   = 12u;
+                    g_toggle_stam_grace = 12u;
+                    return true;
+                }
+                return false;
+            }
             g_toggle_cooldown   = 12u;
             g_toggle_stam_grace = 12u;
-            if (demon) {
+            {
                 int32_t r_dst = wdb_mhw_fsm_select(cur_fsm, props);
                 if (r_dst == 53) {
                     return wdb_mhw_dispatch_fsm_node(pl, 53u, grp, act, demon, arch);
                 }
             }
-            trigger_quick_demon_toggle(pl, !demon);
+            trigger_quick_demon_toggle(pl, false);
             wdb_mhw_clear_buf();
             clear_cmd_latch(pl);
             return true;
@@ -780,6 +810,23 @@ static bool wdb_mhw_should_shield_vanilla_cmd(const void *pl, uint16_t grp, uint
     return false;
 }
 
+/* Identify Demon / Archdemon A-combo Roundslash & Double Roundslash (excludes Normal mode).
+ * Matches both MHW retargeted clips (106/107/108/109/145/146/147/148, which run on safe
+ * single-segment carriers) and native Demon/Archdemon spin action IDs. */
+static bool wdb_is_demon_roundslash_clip(void *pl, uint16_t grp, uint16_t act, const WdbMhwClipDesc *clip) {
+    if (grp != W11_GRP_WEAPON) return false;
+    if (!is_demon_mode(pl) && !is_archdemon_active(pl)) return false;
+    if (clip) {
+        uint16_t m = clip->mhw_slot;
+        if (m == 106u || m == 107u || m == 108u || m == 109u ||
+            m == 145u || m == 146u || m == 147u || m == 148u) {
+            return true;
+        }
+    }
+    return (act == W11_ACT_DEMON_SPIN_L || act == W11_ACT_DEMON_SPIN_R ||
+            act == W11_ACT_ARCH_SPIN_L  || act == W11_ACT_ARCH_SPIN_R);
+}
+
 /* B6: MHW AttackAdjustAngle (20 structs from wp02_param.w02p) + per-frame mTurnSpeed steering */
 static void wdb_mhw_apply_turning_pre(void *pl, uint16_t grp, uint16_t act) {
     if (grp != W11_GRP_WEAPON) {
@@ -787,6 +834,7 @@ static void wdb_mhw_apply_turning_pre(void *pl, uint16_t grp, uint16_t act) {
         return;
     }
     const WdbMhwClipDesc *clip = wdb_mhw_get_active_clip(pl);
+    bool demon_roundslash = wdb_is_demon_roundslash_clip(pl, grp, act, clip);
     uint8_t phase = *(const volatile uint8_t *)((const uint8_t *)pl + UPL_ACT_PHASE);
     volatile uint32_t *p_model_yaw  = (volatile uint32_t *)((uint8_t *)pl + UPL_MODEL_YAW);
     volatile uint32_t *p_target_yaw = (volatile uint32_t *)((uint8_t *)pl + UPL_TARGET_YAW);
@@ -801,7 +849,7 @@ static void wdb_mhw_apply_turning_pre(void *pl, uint16_t grp, uint16_t act) {
 
     if (new_attack) {
         s_last_turn_bind = g_mhw_rt.bind_seq;
-        bool roundslash = is_roundslash_action(grp, act);
+        bool roundslash = demon_roundslash;
         bool is_rush    = is_known_rush_action(grp, act);
         g_turn_state.active        = true;
         g_turn_state.grp           = grp;
@@ -818,15 +866,17 @@ static void wdb_mhw_apply_turning_pre(void *pl, uint16_t grp, uint16_t act) {
         if (!roundslash && g_cfg_world_turning_on && g_fn_get_stick_yaw) {
             uint16_t stick_mag = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_STICK_MAG);
             if (stick_mag >= 0x32u) {
-                float max_deg_f = (float)(is_rush || is_blade_dance_act(pl, grp, act)
-                                          ? g_cfg_turn_heavy_max_deg
-                                          : g_cfg_turn_normal_max_deg);
+                float max_deg_f = is_rush ? 180.0f
+                                          : (float)(is_blade_dance_act(pl, grp, act)
+                                                    ? g_cfg_turn_heavy_max_deg
+                                                    : g_cfg_turn_normal_max_deg);
                 float dur_s = is_rush ? 0.0f : (is_blade_dance_act(pl, grp, act) ? 0.12f : 0.08f);
-                /* Pull exact AttackAdjustAngle limit from wp02_param.w02p when clip carries an index */
-                if (clip && clip->adj_angle_idx >= 0 && clip->adj_angle_idx < 20) {
+                /* Pull exact AttackAdjustAngle limit from wp02_param.w02p when clip carries an index;
+                 * for Flurry Rush (小陀螺), keep full 360-degree startup selection before locking. */
+                if (!is_rush && clip && clip->adj_angle_idx >= 0 && clip->adj_angle_idx < 20) {
                     const WdbMhwAdjustAngle *aa = &k_wdb_mhw_adjust_angles[clip->adj_angle_idx];
                     if (aa->f0 > 1.0f && aa->f0 <= 180.0f) max_deg_f = aa->f0;
-                    if (aa->f3 > 0.01f && aa->f3 <= 0.50f && !is_rush) dur_s = aa->f3;
+                    if (aa->f3 > 0.01f && aa->f3 <= 0.50f) dur_s = aa->f3;
                 }
                 int32_t max_u16 = (int32_t)(max_deg_f * (65536.0f / 360.0f));
                 if (max_u16 > 32767) max_u16 = 32767;
@@ -845,11 +895,13 @@ static void wdb_mhw_apply_turning_pre(void *pl, uint16_t grp, uint16_t act) {
         }
     } else {
         g_turn_state.last_phase = phase;
+        if (demon_roundslash) g_turn_state.is_roundslash = true;
     }
 
-    /* Check per-frame MHW mTurnSpeed (allows continuous mid-attack steering ONLY when LMT permits) */
+    /* Check per-frame MHW mTurnSpeed (allows continuous mid-attack steering ONLY when LMT permits;
+     * Flurry Rush (小陀螺) locks its startup 360-deg direction and never turns mid-spin). */
     float tl_turn_dps = 0.0f;
-    if (clip) {
+    if (clip && !is_known_rush_action(grp, act)) {
         const WdbMhwTlKey *tl = wdb_mhw_eval_tl(clip, get_anim_frame(pl));
         if (tl && tl->turn_speed > 0.5f) tl_turn_dps = tl->turn_speed;
     }
@@ -857,13 +909,24 @@ static void wdb_mhw_apply_turning_pre(void *pl, uint16_t grp, uint16_t act) {
     if (g_turn_state.is_roundslash || tl_turn_dps > 0.5f) {
         if (!g_cfg_world_turning_on || !g_fn_get_stick_yaw) return;
         uint16_t stick_mag = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_STICK_MAG);
-        if (stick_mag < 0x32u) return;
+        if (stick_mag < 0x32u) {
+            g_turn_state.cur_yaw    = cur_yaw;
+            g_turn_state.locked_yaw = cur_yaw;
+            return;
+        }
         uint16_t target_yaw = (uint16_t)(g_fn_get_stick_yaw(pl) & 0xFFFFu);
         int32_t diff = (int32_t)(int16_t)(target_yaw - cur_yaw);
-        if (diff == 0) return;
+        if (diff == 0) {
+            g_turn_state.cur_yaw    = cur_yaw;
+            g_turn_state.locked_yaw = cur_yaw;
+            return;
+        }
         float sim_d = *(const volatile float *)((const uint8_t *)pl + UPL_SIM_DELTA);
         float dt = (sim_d > 0.0f && sim_d < 10.0f) ? (sim_d / 60.0f) : (1.0f / 30.0f);
         float step_deg = (tl_turn_dps > 0.5f) ? (tl_turn_dps * dt) : (float)g_cfg_turn_spin_deg;
+        if (g_turn_state.is_roundslash && step_deg < (float)g_cfg_turn_spin_deg) {
+            step_deg = (float)g_cfg_turn_spin_deg;
+        }
         int32_t max_step = (int32_t)(step_deg * (65536.0f / 360.0f));
         if (max_step < 1) max_step = 1;
         if (max_step > 32767) max_step = 32767;

@@ -262,7 +262,7 @@ static void detour_set_rgb1(void *obj, uint32_t part, const uint32_t *rgba, uint
         wdb_valid_p(obj) && part == WDB_FX_GLOW_PART_BLADE && rgba &&
         ((*rgba & 0x00FFFFFFu) == WDB_FX_GLOW_VANILLA_VALOR_RGB)) {
         void *owner = *(void *const volatile *)((const uint8_t *)obj + 0x30u);
-        if (owner && owner == get_local_player() && wdb_shared_state.style_active) {
+        if (wdb_active_for(owner)) {
             recolored = (*rgba & 0xFF000000u) | WDB_FX_GLOW_WORLD_CRIMSON_RGB;
             rgba = &recolored;
         }
@@ -279,7 +279,7 @@ static void detour_set_rgb2(void *obj, uint32_t part, const uint32_t *rgba) {
         wdb_valid_p(obj) && part == WDB_FX_GLOW_PART_BLADE && rgba &&
         ((*rgba & 0x00FFFFFFu) == WDB_FX_GLOW_VANILLA_VALOR_RGB)) {
         void *owner = *(void *const volatile *)((const uint8_t *)obj + 0x30u);
-        if (owner && owner == get_local_player() && wdb_shared_state.style_active) {
+        if (wdb_active_for(owner)) {
             recolored = (*rgba & 0xFF000000u) | WDB_FX_GLOW_WORLD_CRIMSON_RGB;
             rgba = &recolored;
         }
@@ -454,6 +454,39 @@ static void wdb_fx_emit(void *pl, WdbFxEventId evt) {
     g_fn_fx_req_fini(req);
 }
 
+static void __attribute__((unused)) wdb_fx_emit_at(void *pl, WdbFxEventId evt, float px, float py, float pz) {
+    if (!g_cfg_m3_fx_on || !g_fx_ready || !wdb_valid_p(pl) || !wdb_valid_p(g_fx_pel_handle)) return;
+    if ((unsigned)evt >= (unsigned)WDB_FX_EVT_COUNT) return;
+
+    void *emgr = *(void *const volatile *)(uintptr_t)(g_main_text + WDB_FX_OFF_SEFFECT_MGR);
+    if (emgr != g_fx_effect_mgr) {
+        g_fx_ready = false;
+        return;
+    }
+
+    const WdbFxEventSpec *spec = wdb_fx_get_spec(evt);
+    uint8_t req[WDB_FX_REQ_BUF_SIZE] __attribute__((aligned(16)));
+    g_fn_fx_req_init(req);
+
+    *(uint32_t *)(req + WDB_FX_REQ_OFF_MODE) = 2u;
+    uint32_t mask = *(uint32_t *)(req + WDB_FX_REQ_OFF_MASK) | WDB_FX_REQ_MASK_POS;
+    *(uint32_t *)(req + WDB_FX_REQ_OFF_MASK)    = mask;
+    *(float    *)(req + WDB_FX_REQ_OFF_POS_X)   = px;
+    *(float    *)(req + WDB_FX_REQ_OFF_POS_Y)   = py;
+    *(float    *)(req + WDB_FX_REQ_OFF_POS_Z)   = pz;
+    *(uint32_t *)(req + WDB_FX_REQ_OFF_POS_PAD) = 0u;
+
+    uintptr_t *vt = *(uintptr_t *const volatile *)pl;
+    if (wdb_valid_p(vt) && vt[WDB_FX_PLAYER_VT_EMIT_OFF / 4u] != 0u) {
+        fn_player_emit_fx_t emit_fn = (fn_player_emit_fx_t)vt[WDB_FX_PLAYER_VT_EMIT_OFF / 4u];
+        uint32_t eff_grp = *(const volatile uint32_t *)((const uint8_t *)pl + WDB_FX_UPL_OFF_EFFECT_GROUP);
+        emit_fn(pl, g_fx_pel_handle, spec->pel_section, spec->efl_uid, req, eff_grp);
+        g_fx_emit_count++;
+    }
+
+    g_fn_fx_req_fini(req);
+}
+
 /* ============================================================================
  * 3. MHW LMT Retarget Subsystem (`arc/forge/world_db_mot.arc` via ARV1 + SPL1)
  * ============================================================================ */
@@ -578,12 +611,10 @@ static bool wdb_mot_ensure_bank(void *pl) {
 }
 
 static void on_world_db_preload(void *uplayer) {
-    g_mot_bound_player = NULL;
-    g_mot_bound_bank   = 0u;
-    wdb_mot_try_load_lmt();
-    if (wdb_valid_p(uplayer)) {
-        (void)wdb_mot_ensure_bank(uplayer);
-    }
+    /* SPL1 can run during equipment preview. Warming the resource is safe,
+     * but a player bank is mounted only on a confirmed map/combat request. */
+    (void)uplayer;
+    if (g_cfg_enable && g_sdk_registered) wdb_mot_try_load_lmt();
 }
 
 static void wdb_m3_register_sdk_assets(void) {
@@ -742,8 +773,14 @@ static uint32_t wdb_slot_to_vanilla_dec(uint32_t slot) {
 
 #include "world_db_combat_hooks.inc"
 
+static bool wdb_owns_bank(const void *pl) {
+    return wdb_valid_p(pl) && pl == g_mot_bound_player && g_mot_lmt_res &&
+           g_mot_bound_bank >= UPL_LMT_CUSTOM_BANK_MIN && g_mot_bound_bank <= UPL_LMT_CUSTOM_BANK_MAX &&
+           ((void *const volatile *)((const uint8_t *)pl + UPL_LMT_BANK_BASE))[g_mot_bound_bank] == g_mot_lmt_res;
+}
+
 static uint32_t wdb_get_active_custom_slot(const void *pl) {
-    if (!wdb_valid_p(pl) || g_mot_bound_bank < UPL_LMT_CUSTOM_BANK_MIN) return 0u;
+    if (!wdb_owns_bank(pl)) return 0u;
     uint16_t packed = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_CUR_MOTION_ID);
     if (((uint32_t)(packed >> 8) & 0x0Fu) != g_mot_bound_bank) return 0u;
     uint32_t slot = (uint32_t)(packed & 0xFFu);
@@ -753,8 +790,7 @@ static uint32_t wdb_get_active_custom_slot(const void *pl) {
 static uint32_t detour_map_motion_id(void *pl, uint32_t dec_motion) {
     if (g_cfg_enable && g_cfg_m3_mot_on &&
         dec_motion >= 5000u && dec_motion < 5256u &&
-        wdb_valid_p(pl) && pl == get_local_player() &&
-        wdb_shared_state.style_active) {
+        wdb_active_for(pl)) {
 #ifdef WDB_TEST_PROBE
         uint32_t pending = g_mhw_rt.pending_mhw_slot;
 #endif
@@ -771,8 +807,7 @@ static uint32_t detour_map_motion_id(void *pl, uint32_t dec_motion) {
 }
 
 static uint32_t detour_unmap_motion_id(void *pl, uint32_t packed_motion) {
-    if (g_mot_bound_bank >= UPL_LMT_CUSTOM_BANK_MIN &&
-        wdb_valid_p(pl) && pl == g_mot_bound_player &&
+    if (g_cfg_m3_mot_on && wdb_active_for(pl) && wdb_owns_bank(pl) &&
         ((packed_motion >> 8) & 0x0Fu) == g_mot_bound_bank) {
         uint32_t orig_dec = wdb_slot_to_vanilla_dec(packed_motion & 0xFFu);
         if (orig_dec != 0u) {
@@ -827,6 +862,9 @@ static float                g_pma_last_frame     = -1.0f;
 static fn_build_hitbox_inner_t g_orig_build_hitbox = NULL;
 static bool                 g_hook_reach_ok      = false;
 static uint32_t             g_reach_scale_count  = 0u;
+
+#include "world_db_air.inc"
+#include "world_db_claw.inc"
 
 /* Legacy manual k_wdb_hits_* arrays replaced by 100% auto-generated k_wdb_mhw_hit_pool[] in world_db_mhw_data.h */
 
@@ -995,9 +1033,17 @@ static uint16_t wdb_lookup_mhw_mv(const void *pl, int32_t hdp_idx) {
 static uint32_t detour_init_player_hit(void *pl, void *owner, void *src_actor, uint32_t hit_type,
                                        void *hit_obj, uint32_t is_weapon_hdp, int32_t hdp_idx, uint32_t flags) {
     uint32_t ret = g_orig_init_hit(pl, owner, src_actor, hit_type, hit_obj, is_weapon_hdp, hdp_idx, flags);
+    if (hit_obj && hit_obj == g_air_spawning && (hdp_idx == 103 || hdp_idx == 104)) return ret;
+    if (hit_obj && hit_obj == g_claw_spawning) return ret;
+    if (pl == g_active_hunter.player && g_claw.owned_hits) {
+        if (hit_obj == (uint8_t *)pl+UPL_HITOBJ_MAIN) g_claw.owned_hits &= (uint8_t)~1u;
+        if (hit_obj == (uint8_t *)pl+UPL_HITOBJ_SUB) g_claw.owned_hits &= (uint8_t)~2u;
+    }
+    if (pl == g_active_hunter.player && g_air.owned_hit &&
+        hit_obj == (uint8_t *)pl + (g_air.owned_hit == 1 ? UPL_HITOBJ_MAIN : UPL_HITOBJ_SUB))
+        g_air.owned_hit = 0;
     if (g_cfg_enable && is_weapon_hdp == 1u &&
-        wdb_valid_p(pl) && pl == get_local_player() &&
-        wdb_shared_state.style_active && wdb_valid_p(hit_obj)) {
+        wdb_active_for(pl) && wdb_valid_p(hit_obj)) {
         uint16_t base_mv = 0u;
         if (g_cfg_world_mv_on) {
             base_mv = g_pending_custom_mv;
@@ -1028,7 +1074,7 @@ static uint32_t detour_weapon_placement_sub(void *weapon, uint32_t owner, uint32
     uint32_t ix = (role == 17u) ? 1u : 0u;
     if ((role == 16u || role == 17u) && g_wep_backup[ix].active &&
         g_wep_backup[ix].object == (uint32_t)(uintptr_t)weapon &&
-        g_wep_backup[ix].owner == owner) {
+        g_wep_backup[ix].owner == owner && wdb_active_for((void *)(uintptr_t)owner)) {
         volatile uint32_t *q_dst = (volatile uint32_t *)((uint8_t *)weapon + 0x50u);
         q_dst[0] = g_wep_backup[ix].quat_u32[0];
         q_dst[1] = g_wep_backup[ix].quat_u32[1];
@@ -1045,7 +1091,7 @@ static uint32_t detour_weapon_placement_sub(void *weapon, uint32_t owner, uint32
     }
 
     void *pl = (void *)(uintptr_t)owner;
-    if (!wdb_valid_p(pl) || pl != get_local_player() || !wdb_shared_state.style_active) {
+    if (!wdb_active_for(pl)) {
         return ret;
     }
 
@@ -1101,8 +1147,14 @@ static uint32_t detour_weapon_placement_sub(void *weapon, uint32_t owner, uint32
 /* C1 + C2: Data-driven per-blade MHW CollisionTimelineObject hit driver for ALL 66 MHW clips */
 static uint32_t detour_pma_tick(void *pl, uint32_t notify_mask) {
     if (g_cfg_enable && g_cfg_m3_mot_on && g_fn_spawn_hit_ok &&
-        wdb_valid_p(pl) && pl == get_local_player() && wdb_shared_state.style_active) {
+        wdb_active_for(pl)) {
         uint32_t slot = wdb_get_active_custom_slot(pl);
+        if (wdb_claw_owns_pma(pl,slot)) return 0;
+        /* Aerial hit windows are owned by dispatch, including the zero-hit
+         * MHW 152 loop. Never replay the W11 121 donor or the ground PMA. */
+        if (g_air.phase >= AIR_SPIN && slot >= WDB_MOT_AIR_SPIN && slot <= WDB_MOT_AIR_SPIN_FINISH &&
+            is_demon_mode(pl) && *(const volatile uint8_t *)((const uint8_t *)pl + UPL_AIRBORNE))
+            return 0;
         if (slot != 0u) {
             uint16_t mhw = wdb_mhw_from_slot((uint8_t)slot);
             const WdbMhwClipDesc *clip = wdb_mhw_find_clip(mhw);
@@ -1195,16 +1247,20 @@ static uint32_t wdb_resolve_active_atk_idx(const void *owner, uint32_t *out_hand
 
 static uint32_t detour_build_attack_hitbox_inner(void *mgr, void *owner, const uint8_t *desc56,
                                                  void *out_ctx) {
+    void *local = get_local_player();
+#ifndef WDB_TEST_PROBE
+    if (owner != local) return g_orig_build_hitbox(mgr, owner, desc56, out_ctx);
+#endif
+    if (!wdb_active_for(local)) return g_orig_build_hitbox(mgr, owner, desc56, out_ctx);
     uint8_t cat = wdb_valid_p(desc56) ? desc56[0x30u] : 0xFFu;
 #ifdef WDB_TEST_PROBE
     float native_scale = wdb_valid_p(desc56) ? *(const float *)(desc56 + 0x34u) : 0.0f;
 #endif
-    void *local = get_local_player();
     bool is_local_owner = wdb_valid_p(local) && wdb_valid_p(owner) && (owner == local);
     uint32_t eff_hand = 255u;
     uint32_t eff_idx = is_local_owner ? wdb_resolve_active_atk_idx(owner, &eff_hand) : (uint32_t)g_mhw_rt.pending_atk_idx;
 #ifdef WDB_TEST_PROBE
-    if (wdb_shared_state.style_active) {
+    {
         static uint32_t sampled;
         if (wdb_valid_p(local) && (is_local_owner || g_mhw_rt.pending_atk_idx < 163u ||
                 (g_mhw_rt.cur_mhw_slot >= 100u && g_mhw_rt.cur_mhw_slot < 160u && sampled != g_frame_seq))) {
@@ -1218,8 +1274,7 @@ static uint32_t detour_build_attack_hitbox_inner(void *mgr, void *owner, const u
         }
     }
 #endif
-    if (g_cfg_enable && cat == 0u && is_local_owner &&
-        wdb_shared_state.style_active && wdb_valid_p(desc56)) {
+    if (cat == 0u && is_local_owner && wdb_valid_p(desc56)) {
         float s = clampf(g_cfg_hitbox_reach_scale, 1.0f, 6.00f);
         if (eff_idx < 163u) {
             uint8_t gi = k_wdb_mhw_atks[eff_idx].geom_idx;
@@ -1319,11 +1374,37 @@ static uint16_t  g_av_last_grp      = 0xFFFFu;
 static uint16_t  g_av_last_act      = 0xFFFFu;
 static uint32_t  g_av_sub_stage     = 0u;
 
+static void wdb_m3_leave_style(void *pl) {
+    /* uPlayer_setMotionList (+0x957400) releases the old reference and
+     * invalidates its layers for a NULL replacement. Never clear another mod's bank. */
+    if (wdb_owns_bank(pl) && g_fn_set_mot_list)
+        g_fn_set_mot_list(pl, NULL, g_mot_bound_bank);
+    g_mot_bound_player = NULL;
+    g_mot_bound_bank = 0u;
+    g_pma_last_pl = g_av_last_player = NULL;
+    g_pma_last_act = g_av_last_grp = g_av_last_act = 0xFFFFu;
+    g_pma_last_slot = g_pma_cursor = g_pending_custom_mv = 0u;
+    g_pma_last_bind_seq = 0xFFFFFFFFu;
+    g_pma_last_frame = g_floor_last_frame = -1.0f;
+    g_av_prev_demon = false;
+    g_av_sub_stage = g_audio_alt_seq = 0u;
+    __builtin_memset_inline(g_fx_last_frame, 0, sizeof(g_fx_last_frame));
+    /* RGB detours substitute a stack-local color only for the current call.
+     * Never replay a tint or an old pose on a recycled weapon. */
+    g_wep_backup[0].active = g_wep_backup[1].active = 0u;
+    /* Restore pending camera writes at the next prepare on the live camera,
+     * never dereference a camera saved across an area/actor change. */
+    if (!pl) g_wdb_cam.applied = 0u;
+}
+
 static void wdb_m3_init(void) {
     wdb_audio_init_fn();
     wdb_fx_init_fns();
     wdb_mot_init_fns_and_hooks();
     wdb_combat_hooks_install();
+    install_checked_hook("airCollision", 0x00370968u, 0xe92d41f0u, 0xe24dd010u,
+                         (void *)detour_air_collision, (void **)&g_orig_air_collision);
+    wdb_claw_install();
 }
 
 static void wdb_m3_combat_tick(void *pl, uint16_t grp, uint16_t act, uint32_t act_frames) {

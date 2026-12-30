@@ -18,8 +18,7 @@
  * Hunter Arts" menu alongside Extreme Style Dual Blades with dedicated save
  * persistence, 3 Hunter Art slots, and Hunter's Notes weapon guide.
  *
- * When 0-mhgu-sdk is not loaded, gracefully falls back to standalone style-
- * scoped hook mode without crashing.
+ * Gameplay requires both successful registration and a live local hunter using style 101.
  * ============================================================================
  */
 
@@ -32,15 +31,12 @@
 
 /* Custom style identity (10..=65535; 10..=18 are used by Frontier/MHXR) */
 #define WORLD_DB_STYLE_ID         101u
+#define SDK_MAGIC_HPT1            0x31545048u /* "HPT1" -> mhgu::HunterPartyV1 */
 #define SDK_MAGIC_SRG4            0x34475253u /* "SRG4" -> mhgu::StyleRegistryV4 */
 #define SDK_MAGIC_SSI4            0x34495353u /* "SSI4" -> mhgu::StyleStartupV4  */
 #define SDK_MAGIC_SMN1            0x314E4D53u /* "SMN1" -> mhgu::StyleManualV1   */
 
 /* Verified MHGU 1.4.0 Virtual Addresses (base = 0x00200000) */
-#define VA_GET_ART_SLOTS          0x004778ACu /* (mgr, style_id) -> 2/3/1/1/3/1 */
-#define OP0_GET_ART_SLOTS         0xE3510005u
-#define OP1_GET_ART_SLOTS         0x83A00000u
-
 #define VA_GET_STICK_WORLD_YAW    0x0047F5D0u /* (player) -> u16 world yaw (0..65535) */
 #define OP0_GET_STICK_WORLD_YAW   0xE92D4010u
 #define OP1_GET_STICK_WORLD_YAW   0xE1A04000u
@@ -133,6 +129,8 @@
 #define UPL_BTN_B                 0x0080u
 #define UPL_BTN_A                 0x0100u
 #define UPL_BTN_ZR                0x0800u
+#define UPL_BTN_ZL_DEF            0x0200u /* Default ZL mask (verified 0x0085F9B4: cfg[0x446e]==0 -> 0x0200) */
+#define UPL_BTN_ZL_SWAP           0x0400u /* Swapped ZL mask (verified 0x0085F9B4: cfg[0x446e]!=0 -> 0x0400) */
 #define UPL_COMBO_PENDING         0x0001u /* uPlayer + 0x1444 bit 0: lenient X+A window pending */
 #define UPL_COMBO_X               0x0002u /* uPlayer + 0x1444 bit 1: resolved single X pulse (0x13BAFB0) */
 #define UPL_COMBO_A               0x0004u /* uPlayer + 0x1444 bit 2: resolved single A pulse (0x13BAFC0) */
@@ -226,17 +224,9 @@ typedef struct WdbSharedState {
 } WdbSharedState;
 
 FORGE_EXPORT WdbSharedState wdb_shared_state = {
-    0x32424457u,
-    0x00020000u,
-    1u, 0u, 0u, 0u,
-    0u, 0u, 0u, 0.0f, 0u,
-    0u, 0u, 0u, 0u,
-    0, 0.0f,
-    0u, 0u, 0u,
-    0u, 0u, {0u, 0u, 0u}
+    .magic = 0x32424457u, .version = 0x00020000u
 };
 
-typedef uint32_t (*fn_get_art_slots_t)(void *mgr, uint32_t style_id);
 typedef uint32_t (*fn_get_stick_yaw_t)(void *player);
 typedef uint32_t (*fn_get_r_mask_t)(void);
 typedef void (*fn_change_action_t)(void *player, uint32_t grp, uint32_t act, uint32_t flags);
@@ -292,6 +282,25 @@ typedef struct MhguStyleServiceV4 {
     uint32_t (*take_guard)(uint32_t actor);
 } MhguStyleServiceV4;
 
+/* SDK HunterPartyV1. dual_blades_extreme.nro 0x1ab40 / 0x1abec resolves
+ * a generation-checked handle before querying the hunter's current style. */
+typedef struct MhguHunterRef {
+    const void *player;
+    uint32_t generation;
+    uint8_t slot, kind; /* 1 = local, 2 = replicated */
+    uint16_t reserved;
+} MhguHunterRef;
+
+typedef struct MhguHunterPartyV1 {
+    void *snapshot;
+    uint32_t (*resolve)(const void *player, MhguHunterRef *out);
+    void *unused[6];
+    uint32_t (*style)(const MhguHunterRef *hunter);
+} MhguHunterPartyV1;
+
+_Static_assert(sizeof(MhguHunterRef) == 12, "HPT1 hunter layout");
+_Static_assert(offsetof(MhguHunterPartyV1, style) == 0x20, "HPT1 style offset");
+
 typedef struct MhguManualServiceV1 {
     bool (*bind)(uint32_t style_id, const uint8_t *text_ptr, size_t text_len);
 } MhguManualServiceV1;
@@ -343,11 +352,13 @@ static const char g_world_style_manual[] =
     "・采用独立狩猎风格存档，不覆盖原版六种风格，\r\n"
     "  可与极之形双剑共存自由切换。";
 
+static const MhguHunterPartyV1 *g_sdk_party;
+static MhguHunterRef g_active_hunter;
+static uint8_t g_active_base_style;
 static const MhguStyleServiceV4 *g_sdk_style_api  = NULL;
 static bool                      g_sdk_registered = false;
 static bool                      g_sdk_manual_ok  = false;
 static uint32_t                  g_sdk_reg_err    = 0xFFFFFFFFu;
-static volatile bool             g_sdk_selected_cache = false;
 
 /* Process-lifetime fallback startup queue if our NRO loads before 0-mhgu-sdk */
 #define SDK_QUEUE_CAP 32
@@ -358,7 +369,6 @@ static bool             g_sdk_startup_published = false;
 
 static uint32_t              g_main_text              = 0;
 static uint32_t              g_addr_get_param         = 0;
-static fn_get_art_slots_t    g_orig_get_art_slots     = NULL;
 static fn_get_stick_yaw_t    g_fn_get_stick_yaw       = NULL;
 static fn_get_r_mask_t       g_fn_get_r_mask          = NULL;
 static fn_change_action_t    g_fn_change_action       = NULL;
@@ -373,7 +383,6 @@ static bool g_hook_exec_ok     = false;
 static bool g_hook_dispatch_ok = false;
 static bool g_hook_demon_ok    = false;
 static bool g_hook_dash_ok     = false;
-static bool g_hook_arts_ok     = false;
 static bool g_fn_action_ok     = false;
 static bool g_fn_yaw_ok        = false;
 static bool g_fn_rmask_ok      = false;
@@ -383,7 +392,6 @@ static bool g_fn_param_ok      = false;
  * M2 Configurable Parameters (live-tunable in Forge menu)
  * ============================================================================ */
 static bool  g_cfg_enable              = true;
-static int   g_cfg_style_scope         = 0;     /* 0=All Styles, 1=Guild Only, 2..6=Specific */
 static int   g_cfg_control_scheme      = 0;     /* 0=GU (R Demon), 1=World (ZR Demon) */
 static bool  g_cfg_show_hud            = true;
 
@@ -413,12 +421,11 @@ static bool  g_cfg_world_dash_cancel   = true;  /* Cancel attack recovery into d
 static bool  g_cfg_world_rush_cancel   = true;  /* World A -> Spin Rush (0x3B / 0x3C) */
 static int   g_cfg_cancel_frame_offset = 0;     /* LMT 60fps cancel window offset (0 = exact vanilla window) */
 
-/* World-LS-Style Startup-Only Turning (locked mid-swing except Roundslash) & 3 Hunter Art Slots */
+/* World-LS-Style Startup-Only Turning (locked mid-swing except Roundslash) */
 static bool  g_cfg_world_turning_on    = true;  /* Startup-only eased re-aim (t*(2-t)), locked mid-attack except Roundslash */
 static int   g_cfg_turn_normal_max_deg = 20;    /* Max startup turn for normal/demon slashes (World LS: 3641 = 20 deg) */
 static int   g_cfg_turn_heavy_max_deg  = 45;    /* Max startup turn for Spin Rush / Blade Dance (World LS: 8192 = 45 deg) */
 static int   g_cfg_turn_spin_deg       = 18;    /* Max deg/frame steering allowed ONLY during Roundslash (0x03/04/10/11/1C/1D) */
-static bool  g_cfg_three_art_slots     = true;  /* Grant 3 Hunter Art slots when using World DB */
 
 /* Diagnostics */
 static bool g_cfg_log_transitions      = false;
@@ -426,6 +433,8 @@ static bool g_cfg_log_transitions      = false;
 /* M3 Audio / Red-Black VFX / MHW Retarget Motion Toggles */
 static bool g_cfg_m3_audio_on          = true;  /* MHW Dual Blades native DSPADPCM audio bank */
 static bool g_cfg_m3_fx_on             = true;  /* Red-Black Demon native PEL/EFL particles & glow */
+static bool g_cfg_tender_fx_on         = true;  /* Tenderized monster part amber-gold 3D VFX */
+static float g_cfg_tender_fx_scale     = 1.00f; /* Tenderized part VFX scale multiplier (0.60..1.60) */
 static bool g_cfg_m3_mot_on            = true;  /* MHW retargeted locomotion/dash/toggle animations */
 static bool g_cfg_m3_mot_attacks_on    = true;  /* MHW retargeted Demon X1/X2/X3 & Spin Rush */
 static bool g_cfg_m3_mot_dance_on      = true;  /* 269f MHW Blade Dance with full 16-hit PMA & grip fix */
@@ -439,6 +448,7 @@ static bool g_cfg_world_camera_on      = true;  /* E4: wp02_setting.cms camera F
 /* MHW 3-stage Demon X combo tracker (0=inactive, 1=DemonFangs 123, 2=Twofold 114, 3=Sixfold 129) */
 static uint8_t g_wdb_demon_x_stage     = 0u;
 static bool    g_speed_override_active = false;
+static float   g_native_speed           = 1.00f;
 static float   g_dbg_cur_speed         = 1.00f;
 
 /* World-LS-style per-attack startup-only turning & mid-attack yaw lock */
@@ -465,6 +475,18 @@ static uint32_t wdb_get_active_custom_slot(const void *pl);
 static float    wdb_mhw_compute_speed(const void *pl, uint16_t grp, uint16_t act);
 static void     wdb_mhw_apply_turning_pre(void *pl, uint16_t grp, uint16_t act);
 static void     wdb_mhw_reset_runtime(void *pl);
+static void wdb_air_reset(void *pl);
+static bool wdb_air_command(void *pl, uint16_t grp);
+static void wdb_air_dispatch(void *pl, bool rush);
+static void wdb_air_watchdog(void *pl);
+static bool wdb_claw_command(void *pl, uint16_t grp, uint16_t act);
+static bool wdb_claw_dispatch(void *pl);
+static bool wdb_pos_lock_active(const void *pl);
+static bool wdb_claw_invincible(const void *pl);
+static void wdb_claw_watchdog(void *pl);
+static void wdb_claw_draw_tender_scars(void);
+static void __attribute__((unused)) wdb_fx_emit_at(void *pl, WdbFxEventId evt, float px, float py, float pz);
+static void wdb_claw_leave(void *pl);
 
 /* Logic-frame input buffer (synced directly with uPlayer + 0x13F4/13F8/1444 inside execCmdTable) */
 typedef struct InputBuffer {
@@ -485,7 +507,6 @@ static uint32_t    g_cancel_cooldown   = 0;
 static uint16_t    g_cur_act_grp       = 0xFFFFu;
 static uint16_t    g_cur_act_id        = 0xFFFFu;
 static uint32_t    g_cur_act_frames    = 0;
-static bool        g_last_is_db_known  = false;
 static int32_t     g_prev_demon_gauge  = 0;
 static float       g_gauge_frac_accum  = 0.0f;
 static uint32_t    g_dbg_cmd_tbl       = 0;
@@ -502,7 +523,6 @@ static float       g_hud_stamina_max   = 1500.0f;
 static uint32_t    g_dash_ext_count    = 0;
 static float       g_dbg_dash_v0       = 0.0f;
 static float       g_dbg_dash_acc      = 0.0f;
-static bool        g_logged_quest_diag = false;
 
 /* Rolling Action Transition History */
 #define HIST_CAP 8
@@ -660,6 +680,7 @@ static void register_world_style_cb(void) {
                   (unsigned)rc, (unsigned)WORLD_DB_STYLE_ID);
         return;
     }
+    g_sdk_party = sdk_find_service("mhgu::HunterPartyV1", SDK_MAGIC_HPT1);
     g_sdk_style_api  = reg_api;
     g_sdk_registered = true;
     forge_log(FORGE_LOG_INFO,
@@ -704,24 +725,33 @@ static void sdk_register_when_ready(void) {
     }
 }
 
-static bool is_sdk_world_style_selected(void) {
-    if (!g_sdk_registered || !g_sdk_style_api || !g_sdk_style_api->selected) return false;
-    /* mhgu-sdk-runtime StyleRegistryV4::selected(weapon) is a read-only state lookup
-     * and does NOT restrict to the startup thread; query it directly on game hooks so
-     * worker/battle threads never stall on a stale false cache. */
-    bool sel = (g_sdk_style_api->selected(WEAPON_ID_DUAL_BLADES) == WORLD_DB_STYLE_ID);
-    g_sdk_selected_cache = sel;
-    return sel;
+/* SRG4 +4 (SDK 0x1101b0) can fall back to a per-weapon selection.
+ * HPT1 +0x20 (0x10e3bc) validates the actual actor. The native style byte
+ * is only a carrier (even 5 is possible for 101), never a custom style ID. */
+static bool wdb_selected(void) {
+    return g_cfg_enable && g_sdk_registered && g_sdk_style_api &&
+           g_sdk_style_api->selected &&
+           g_sdk_style_api->selected(WEAPON_ID_DUAL_BLADES) == WORLD_DB_STYLE_ID;
 }
 
-static bool is_style_selected(uint8_t style) {
-    if (g_sdk_registered) {
-        return is_sdk_world_style_selected();
-    }
-    /* Fallback when 0-mhgu-sdk is not installed */
-    if (g_cfg_style_scope == 0) return true;
-    return (int)style == (g_cfg_style_scope - 1);
+static bool wdb_resolve_local(const void *pl, MhguHunterRef *hunter) {
+    return g_sdk_party && g_sdk_party->resolve && g_sdk_party->style &&
+           g_sdk_party->resolve(pl, hunter) && hunter->player == pl &&
+           hunter->kind == 1u && hunter->slot < 4u;
 }
+
+/* A worker may revoke eligibility, never grant it. As in Frontier, only
+ * resolve actor handles on the game thread. Check equipment on every hook. */
+static bool wdb_active_for(const void *pl) {
+    uint8_t weapon, base;
+    return pl && pl == g_active_hunter.player && pl == get_local_player() &&
+           read_weapon_style(pl, &weapon, &base) && weapon == WEAPON_ID_DUAL_BLADES &&
+           base == g_active_base_style && wdb_selected() &&
+           g_sdk_party && g_sdk_party->style &&
+           g_sdk_party->style(&g_active_hunter) == WORLD_DB_STYLE_ID;
+}
+
+static bool wdb_refresh_style(void *pl);
 
 static float get_stamina_max(const void *player) {
     if (!player) return 1500.0f;
@@ -800,13 +830,6 @@ static bool is_known_rush_action(uint16_t grp, uint16_t act) {
             act == W11_ACT_SPIN_RUSH_DRAW);
 }
 
-static bool is_roundslash_action(uint16_t grp, uint16_t act) {
-    return (grp == W11_GRP_WEAPON) &&
-           (act == W11_ACT_DEMON_SPIN_L || act == W11_ACT_DEMON_SPIN_R ||
-            act == W11_ACT_ARCH_SPIN_L  || act == W11_ACT_ARCH_SPIN_R  ||
-            act == W11_ACT_NORM_SPIN_L  || act == W11_ACT_NORM_SPIN_R);
-}
-
 /* Read authoritative hitstop-aware 60fps LMT current animation frame (verified at 0x004811D0) */
 static float get_anim_frame(const void *player) {
     if (!player) return 0.0f;
@@ -831,11 +854,14 @@ static float get_target_motion_speed(const void *player, uint16_t grp, uint16_t 
 static void apply_motion_speed(void *player, uint16_t grp, uint16_t act) {
     float target = get_target_motion_speed(player, grp, act);
     if (target > 1.001f || target < 0.999f) {
-        *(volatile float *)((uint8_t *)player + UPL_MOTION_SPEED) = target;
+        volatile float *speed = (volatile float *)((uint8_t *)player + UPL_MOTION_SPEED);
+        if (!g_speed_override_active || *speed != g_dbg_cur_speed) g_native_speed = *speed;
+        *speed = target;
         g_speed_override_active = true;
         g_dbg_cur_speed         = target;
     } else if (g_speed_override_active) {
-        *(volatile float *)((uint8_t *)player + UPL_MOTION_SPEED) = 1.00f;
+        volatile float *speed = (volatile float *)((uint8_t *)player + UPL_MOTION_SPEED);
+        if (*speed == g_dbg_cur_speed) *speed = g_native_speed;
         g_speed_override_active = false;
         g_dbg_cur_speed         = 1.00f;
     }
@@ -843,7 +869,8 @@ static void apply_motion_speed(void *player, uint16_t grp, uint16_t act) {
 
 static void restore_motion_speed_if_needed(void *player) {
     if (g_speed_override_active && player) {
-        *(volatile float *)((uint8_t *)player + UPL_MOTION_SPEED) = 1.00f;
+        volatile float *speed = (volatile float *)((uint8_t *)player + UPL_MOTION_SPEED);
+        if (*speed == g_dbg_cur_speed) *speed = g_native_speed;
     }
     g_speed_override_active = false;
     g_dbg_cur_speed         = 1.00f;
@@ -1034,6 +1061,11 @@ static uint16_t get_weapon_r_mask(void) {
     return UPL_BTN_R_DEF;
 }
 
+/* Matches native 0x0085F9B4: cfg[0x446e]==0 -> 0x0200 (ZL), swapped -> 0x0400 */
+static uint16_t get_weapon_zl_mask(void) {
+    return (get_weapon_r_mask() == UPL_BTN_ZR) ? UPL_BTN_ZL_SWAP : UPL_BTN_ZL_DEF;
+}
+
 /* Pick forward/left/right evade action ID relative to player facing yaw */
 static uint16_t pick_relative_evade_act(void *player, bool demon_or_arch) {
     uint16_t f_act = demon_or_arch ? W11_ACT_DEMON_DASH_F : W11_ACT_ROLL_F;
@@ -1099,52 +1131,8 @@ static void trigger_quick_demon_toggle(void *player, bool want_on) {
  * Hooks (all verified opcodes + Forge chain-hook compatible)
  * ============================================================================ */
 
-/* Hook 0: Grant 3 Hunter Art slots for Dual Blades under active World DB style */
-static uint32_t detour_get_art_slots(void *mgr, uint32_t style_id) {
-    if (g_cfg_enable && g_cfg_three_art_slots && style_id <= 5u) {
-        if (g_sdk_registered) {
-            /* Standalone style mode: only override when "世界风格双剑" (ID 101) is selected */
-            if (is_sdk_world_style_selected()) {
-                bool is_db = g_last_is_db_known;
-                void *pl = get_local_player();
-                if (pl) {
-                    uint8_t weapon = 0, cur_style = 0;
-                    if (read_weapon_style(pl, &weapon, &cur_style)) {
-                        is_db = (weapon == WEAPON_ID_DUAL_BLADES);
-                        g_last_is_db_known = is_db;
-                    }
-                }
-                if (is_db) {
-                    wdb_shared_state.art_slots_override = 3u;
-                    return 3u;
-                }
-            }
-            wdb_shared_state.art_slots_override = 0u;
-            return g_orig_get_art_slots(mgr, style_id);
-        }
-
-        /* Fallback mode (without 0-mhgu-sdk) */
-        if (is_style_selected((uint8_t)style_id)) {
-            bool is_db = false;
-            void *pl = get_local_player();
-            if (pl) {
-                uint8_t weapon = 0, cur_style = 0;
-                if (read_weapon_style(pl, &weapon, &cur_style)) {
-                    is_db = (weapon == WEAPON_ID_DUAL_BLADES);
-                    g_last_is_db_known = is_db;
-                }
-            } else {
-                is_db = g_last_is_db_known;
-            }
-            if (is_db) {
-                wdb_shared_state.art_slots_override = 3u;
-                return 3u;
-            }
-        }
-    }
-    wdb_shared_state.art_slots_override = 0u;
-    return g_orig_get_art_slots(mgr, style_id);
-}
+/* The SDK already owns getHunterArtSlotCount (0x152978), using the
+ * registered style's art_slots. Never intercept native or preview queries. */
 
 /* B6: Delegate startup-only AttackAdjustAngle + per-frame mTurnSpeed to world_db_fsm_vm.inc */
 static void apply_world_turning_pre(void *player, uint16_t grp, uint16_t act) {
@@ -1154,7 +1142,7 @@ static void apply_world_turning_pre(void *player, uint16_t grp, uint16_t act) {
 /* Re-assert locked yaw after g_orig_dispatch (32-bit write matching 0x004A8DBC & 0x0049C5B4)
  * so vanilla mid-attack turners or action transitions cannot steer non-roundslash attacks. */
 static void apply_world_turning_post(void *player, uint16_t post_grp, uint16_t post_act) {
-    if (!g_turn_state.active || g_turn_state.is_roundslash) return;
+    if (!g_turn_state.active) return;
     if (post_grp != W11_GRP_WEAPON || post_grp != g_turn_state.grp || post_act != g_turn_state.act) {
         return;
     }
@@ -1162,21 +1150,41 @@ static void apply_world_turning_post(void *player, uint16_t post_grp, uint16_t p
     *(volatile uint32_t *)((uint8_t *)player + UPL_TARGET_YAW) = (uint32_t)g_turn_state.cur_yaw;
 }
 
+/* Restore only values still owned by this instance. Native timers may have
+ * expired or been replaced while the equipment screen was open. */
+typedef struct WdbFloatOverride {
+    float original, written;
+    bool pending;
+} WdbFloatOverride;
+
+static WdbFloatOverride g_evade_override, g_armor_override, g_hitstop_override[2];
+
+static void wdb_override_float(WdbFloatOverride *state, volatile float *dst, float value) {
+    if (!state->pending || *dst != state->written) state->original = *dst;
+    state->pending = true;
+    state->written = value;
+    *dst = value;
+}
+
+static void wdb_restore_float(WdbFloatOverride *state, void *pl, uint32_t offset) {
+    if (pl && state->pending) {
+        volatile float *dst = (volatile float *)((uint8_t *)pl + offset);
+        if (*dst == state->written) *dst = state->original;
+    }
+    state->pending = false;
+}
+
 /* Hook 1: World-style Dual Blades Dash i-frames & proportional stamina refund (D1/D3 skill-safe:
  * never adds stamina under Dash Juice / zero-cost buffs; scales proportionally with Constitution). */
 static void detour_set_evade_invincible(void *player, uint32_t evade_type) {
     float pre_stam = 0.0f;
-    bool track_stam = (g_cfg_enable && player && player == get_local_player());
+    bool track_stam = wdb_active_for(player);
     if (track_stam) {
         pre_stam = *(const volatile float *)((const uint8_t *)player + UPL_STAMINA);
     }
 
     g_orig_set_evade(player, evade_type);
-    if (!track_stam) return;
-
-    uint8_t weapon = 0, style = 0;
-    if (!read_weapon_style(player, &weapon, &style)) return;
-    if (weapon != WEAPON_ID_DUAL_BLADES || !is_style_selected(style)) return;
+    if (!track_stam || !wdb_active_for(player)) return;
 
     bool demon_or_arch = is_demon_mode(player) || is_archdemon_active(player);
 
@@ -1186,7 +1194,7 @@ static void detour_set_evade_invincible(void *player, uint32_t evade_type) {
         float target = (float)g_cfg_dash_iframes;
         /* Preserve higher native Evade Window (+1/+2) values without clobbering */
         if (cur > 0.0f && cur < target) {
-            *p_timer = target;
+            wdb_override_float(&g_evade_override, p_timer, target);
             wdb_shared_state.dash_boost_count++;
         }
     }
@@ -1204,28 +1212,23 @@ static void detour_set_evade_invincible(void *player, uint32_t evade_type) {
     }
 }
 
-/* Hook 1b: Demon Dash kinematics — when MHW root-motion trans scaling (B2 update_floor) is active,
- * let MHW's authentic Z=2.0/X=1.6 trans rate + native Evade Extender drive distance cleanly without double-scaling. */
+/* Hook 1b: Demon Dash kinematics — restore MHGU native Evade Extender level velocity impulse
+ * for all Demon/Archdemon dash directions (stacks cleanly with armor Evade Extender and slider). */
 static void detour_w11_demon_dash(void *player, uint32_t dir, uint32_t mode) {
     bool active = false;
     uint8_t pre_phase = 0;
-    if (g_cfg_enable && !(g_cfg_m3_mot_on && g_cfg_world_trans_on) &&
-        g_cfg_dash_dist_scale > 1.001f && player && player == get_local_player()) {
-        uint8_t weapon = 0, style = 0;
-        if (read_weapon_style(player, &weapon, &style) &&
-            weapon == WEAPON_ID_DUAL_BLADES && is_style_selected(style)) {
-            active    = true;
-            pre_phase = *(const volatile uint8_t *)((const uint8_t *)player + UPL_ACT_PHASE);
-        }
+    if (g_cfg_enable && !g_cfg_m3_mot_on && g_cfg_dash_dist_scale > 1.001f && wdb_active_for(player)) {
+        active = true;
+        pre_phase = *(const volatile uint8_t *)((const uint8_t *)player + UPL_ACT_PHASE);
     }
 
     g_orig_w11_demon_dash(player, dir, mode);
 
-    if (active && pre_phase == 0u &&
+    if (active && pre_phase == 0u && wdb_active_for(player) &&
         *(const volatile uint8_t *)((const uint8_t *)player + UPL_ACT_PHASE) == 1u &&
         dir <= 6u) {
-        /* 1.50x total distance -> extra = 1.50x vanilla Evade Extender increment (~+50% total) */
-        float extra = (clampf(g_cfg_dash_dist_scale, 1.0f, 2.0f) - 1.0f) * 3.0f;
+        /* At default 1.50x slider, extra = 1.00 -> exact 1.0x MHGU native Evade Extender boost */
+        float extra = (clampf(g_cfg_dash_dist_scale, 1.0f, 2.0f) - 1.0f) * 2.0f;
         float v0_ee  = call_get_param_f32(player, 0x23u);
         float acc_ee = call_get_param_f32(player, 0x24u);
         float dur_ee = call_get_param_f32(player, 0x25u);
@@ -1282,7 +1285,7 @@ static void detour_w11_demon_dash(void *player, uint32_t dir, uint32_t mode) {
 /* Hook 2: Zero stamina cost during Demon enter/exit animations; World continuous drain while active.
  * NOTE: MHGU internal stamina scale is 0..1500.0f (max stored at uPlayer + 0x13E4). */
 static void detour_w11_update_demon(void *player) {
-    bool active = false;
+    bool active = wdb_active_for(player);
     bool pre_demon = false;
     bool zero_drain_this_frame = false;
     float pre_stam = 0.0f;
@@ -1290,37 +1293,32 @@ static void detour_w11_update_demon(void *player) {
     float pre_decay = 0.0f;
     int32_t pre_gauge = 0;
 
-    if (g_cfg_enable && player && player == get_local_player()) {
-        uint8_t weapon = 0, style = 0;
-        if (read_weapon_style(player, &weapon, &style) &&
-            weapon == WEAPON_ID_DUAL_BLADES && is_style_selected(style)) {
-            active    = true;
-            pre_demon = is_demon_mode(player);
-            pre_stam  = *(const volatile float *)((const uint8_t *)player + UPL_STAMINA);
-            max_stam  = get_stamina_max(player);
-            pre_decay = *(const volatile float *)((const uint8_t *)player + UPL_W11_ARCH_DECAY_TIMER);
-            pre_gauge = *(const volatile int32_t *)((const uint8_t *)player + UPL_DEMON_GAUGE);
+    if (active) {
+        pre_demon = is_demon_mode(player);
+        pre_stam  = *(const volatile float *)((const uint8_t *)player + UPL_STAMINA);
+        max_stam  = get_stamina_max(player);
+        pre_decay = *(const volatile float *)((const uint8_t *)player + UPL_W11_ARCH_DECAY_TIMER);
+        pre_gauge = *(const volatile int32_t *)((const uint8_t *)player + UPL_DEMON_GAUGE);
 
-            uint16_t cur_grp = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_GROUP);
-            uint16_t cur_act = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_ID);
-            bool in_toggle_act = is_demon_toggle_anim(cur_grp, cur_act) || (g_toggle_stam_grace > 0u);
-            if (g_toggle_stam_grace > 0u) g_toggle_stam_grace--;
+        uint16_t cur_grp = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_GROUP);
+        uint16_t cur_act = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_ID);
+        bool in_toggle_act = is_demon_toggle_anim(cur_grp, cur_act) || (g_toggle_stam_grace > 0u);
+        if (g_toggle_stam_grace > 0u) g_toggle_stam_grace--;
 
-            /* Zero stamina cost strictly during Enter/Exit Demon Mode action (0x0D/0x0E/0x0F/0x44 & quick toggle) */
-            if (g_cfg_toggle_zero_stam && in_toggle_act) {
-                zero_drain_this_frame = true;
-            } else if (g_cfg_demon_economy_on && pre_demon && g_cfg_demon_drain_scale <= 0.001f) {
-                zero_drain_this_frame = true;
-            }
+        /* Zero stamina cost strictly during Enter/Exit Demon Mode action (0x0D/0x0E/0x0F/0x44 & quick toggle) */
+        if (wdb_claw_invincible(player) || (g_cfg_toggle_zero_stam && in_toggle_act)) {
+            zero_drain_this_frame = true;
+        } else if (g_cfg_demon_economy_on && pre_demon && g_cfg_demon_drain_scale <= 0.001f) {
+            zero_drain_this_frame = true;
+        }
 
-            if (zero_drain_this_frame && pre_stam < 20.0f) {
-                *(volatile float *)((uint8_t *)player + UPL_STAMINA) = 20.0f;
-            }
+        if (zero_drain_this_frame && pre_stam < 20.0f) {
+            *(volatile float *)((uint8_t *)player + UPL_STAMINA) = 20.0f;
         }
     }
 
     g_orig_w11_update_demon(player);
-    if (!active) return;
+    if (!active || !wdb_active_for(player)) return;
 
     /* 1. Demon stamina handling (NEVER clamp to 150.0f; true cap is uPlayer + 0x13E4 ~= 1500.0f) */
     if (zero_drain_this_frame) {
@@ -1469,6 +1467,14 @@ static bool try_world_moveset_pre(void *player, uint16_t grp, uint16_t act,
         if (g_cfg_quick_demon_toggle && !is_demon_toggle_anim(grp, act) &&
             ((in_dash && anim_f >= dash_act_f) || can_evade_cancel)) {
             g_input_buf.btn_demon = 0;
+            if (!demon && g_fn_change_action) {
+                if (dispatch_world_action(player, W11_GRP_WEAPON, W11_ACT_DEMON_ENTER_3, 0u, 10u)) {
+                    g_toggle_cooldown   = 14u;
+                    g_toggle_stam_grace = 12u;
+                    return true;
+                }
+                return false;
+            }
             g_toggle_cooldown     = 14u;
             g_toggle_stam_grace   = 12u;
             trigger_quick_demon_toggle(player, !demon);
@@ -1781,14 +1787,9 @@ static bool try_world_moveset_pre(void *player, uint16_t grp, uint16_t act,
     return false;
 }
 
-/* Shared active-combat eligibility check for World Dual Blades hooks */
-static bool is_active_world_db_combat(const void *player, uint16_t cur_grp) {
-    if (!player || !g_cfg_enable || is_any_menu_open()) return false;
-    uint8_t weapon = 0, style = 0;
-    if (!read_weapon_style(player, &weapon, &style) ||
-        weapon != WEAPON_ID_DUAL_BLADES || !is_style_selected(style)) {
-        return false;
-    }
+/* Called only after the local style and weapon have been validated. */
+static bool wdb_combat_context_allowed(const void *player, uint16_t cur_grp) {
+    if (is_any_menu_open()) return false;
     uint8_t  airborne     = *(const volatile uint8_t  *)((const uint8_t *)player + UPL_AIRBORNE);
     int16_t  hp           = *(const volatile int16_t  *)((const uint8_t *)player + UPL_HP);
     uint32_t weapon_flags = *(const volatile uint32_t *)((const uint8_t *)player + UPL_WEAPON_FLAGS);
@@ -1806,7 +1807,7 @@ static void detour_exec_command(void *player) {
 #ifdef WDB_TEST_PROBE
     if (player && player == get_local_player()) test_input.valid = 0;
 #endif
-    if (!player || player != get_local_player()) {
+    if (!player || player != get_local_player() || !wdb_refresh_style(player)) {
         g_orig_exec_command(player);
         return;
     }
@@ -1814,7 +1815,8 @@ static void detour_exec_command(void *player) {
     uint16_t pre_grp = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_GROUP);
     uint16_t pre_act = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_ID);
 
-    if (!is_active_world_db_combat(player, pre_grp)) {
+    if (wdb_claw_command(player, pre_grp, pre_act) || wdb_air_command(player, pre_grp)) return;
+    if (!wdb_combat_context_allowed(player, pre_grp)) {
         clear_input_buf();
         wdb_mhw_reset_runtime(player);
         g_a_consumed_press = false;
@@ -2032,19 +2034,19 @@ static void detour_exec_command(void *player) {
 /* Hook 3b: Per-logic-frame player dispatch (VA 0x00482DA8, runs at 0x0049BE8C AFTER exec_command).
  * Tracks action elapsed frames, cooldowns, and applies World 360-degree turning. */
 static uint32_t detour_dispatch(void *player) {
+    if (!wdb_active_for(player)) return g_orig_dispatch(player);
     /* 0x0049BE9C sets uPlayer+0x2500 bit 1 when re-entering playerDispatch a second time in the
      * same logic frame after an action transition; pass straight through without double-ticking,
      * but still re-assert locked yaw for non-roundslash attacks. */
     if (player && (((*(const volatile uint32_t *)((const uint8_t *)player + 0x2500u)) & 0x02u) != 0u)) {
 #ifdef WDB_TEST_PROBE
-        bool trace = player == get_local_player() && wdb_shared_state.style_active;
-        uint32_t pre2 = trace ? TEST_U(player,UPL_MOTION_SPEED) : 0;
+        uint32_t pre2 = TEST_U(player,UPL_MOTION_SPEED);
 #endif
         uint32_t ret2 = g_orig_dispatch(player);
 #ifdef WDB_TEST_PROBE
-        if (trace) TEST_ROW('R',TEST_STATE(player),test_bound(player),pre2,TEST_U(player,UPL_MOTION_SPEED));
+        TEST_ROW('R',TEST_STATE(player),test_bound(player),pre2,TEST_U(player,UPL_MOTION_SPEED));
 #endif
-        if (player == get_local_player() && g_turn_state.active && !g_turn_state.is_roundslash) {
+        if (wdb_active_for(player) && g_turn_state.active) {
             uint16_t g2 = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_GROUP);
             uint16_t a2 = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_ID);
             apply_world_turning_post(player, g2, a2);
@@ -2052,37 +2054,33 @@ static uint32_t detour_dispatch(void *player) {
         return ret2;
     }
 
-    bool is_local = (player && player == get_local_player());
-    bool active_wdb = false;
-    uint16_t pre_grp = 0, pre_act = 0;
+    uint16_t pre_grp = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_GROUP);
+    uint16_t pre_act = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_ID);
 
-    if (is_local) {
-        pre_grp = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_GROUP);
-        pre_act = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_ID);
-
-        if (pre_grp != g_cur_act_grp || pre_act != g_cur_act_id) {
-            g_cur_act_grp    = pre_grp;
-            g_cur_act_id     = pre_act;
-            g_cur_act_frames = 0;
-        } else if (g_cur_act_frames < 10000u) {
-            g_cur_act_frames++;
-        }
-
-        if (g_toggle_cooldown > 0u) g_toggle_cooldown--;
-        if (g_cancel_cooldown > 0u) g_cancel_cooldown--;
-
-        active_wdb = is_active_world_db_combat(player, pre_grp);
-        if (active_wdb) {
-            g_dbg_cmd_tbl    = *(const volatile uint32_t *)((const uint8_t *)player + UPL_CMD_TBL_ID);
-            g_dbg_act_phase  = *(const volatile uint8_t  *)((const uint8_t *)player + UPL_ACT_PHASE);
-            g_dbg_anim_frame = get_anim_frame(player);
-        }
+    /* A rush can be replaced by a common ledge action before or inside dispatch. */
+    bool rush = is_demon_mode(player) &&
+                (is_known_rush_action(pre_grp, pre_act) ||
+                 (pre_grp == W11_GRP_COMMON && is_known_rush_action(g_cur_act_grp, g_cur_act_id)) ||
+                 wdb_get_active_custom_slot(player) == WDB_MOT_DEMON_FLURRY_RUSH);
+    if (pre_grp != g_cur_act_grp || pre_act != g_cur_act_id) {
+        g_cur_act_grp    = pre_grp;
+        g_cur_act_id     = pre_act;
+        g_cur_act_frames = 0;
+    } else if (g_cur_act_frames < 10000u) {
+        g_cur_act_frames++;
     }
 
+    if (g_toggle_cooldown > 0u) g_toggle_cooldown--;
+    if (g_cancel_cooldown > 0u) g_cancel_cooldown--;
+
+    bool active_wdb = wdb_combat_context_allowed(player, pre_grp);
     if (active_wdb) {
+        g_dbg_cmd_tbl    = *(const volatile uint32_t *)((const uint8_t *)player + UPL_CMD_TBL_ID);
+        g_dbg_act_phase  = *(const volatile uint8_t  *)((const uint8_t *)player + UPL_ACT_PHASE);
+        g_dbg_anim_frame = get_anim_frame(player);
         apply_world_turning_pre(player, pre_grp, pre_act);
         if (!g_hook_set_spd_ok) apply_motion_speed(player, pre_grp, pre_act);
-    } else if (is_local) {
+    } else {
         g_turn_state.active = false;
         restore_motion_speed_if_needed(player);
     }
@@ -2102,6 +2100,13 @@ static uint32_t detour_dispatch(void *player) {
     uint32_t after = active_wdb ? TEST_U(player,UPL_MOTION_SPEED) : 0;
 #endif
 
+    if (!wdb_active_for(player)) return ret;
+    if (wdb_claw_dispatch(player)) return ret;
+    if (*(const volatile uint8_t *)((const uint8_t *)player + UPL_AIRBORNE)) {
+        wdb_air_dispatch(player, rush);
+        return ret;
+    }
+    if (!active_wdb) wdb_air_watchdog(player);
     /* Keep action tracker, locked yaw & dynamic motion speed in sync after vanilla dispatch */
     if (active_wdb) {
         uint16_t post_grp = *(const volatile uint16_t *)((const uint8_t *)player + UPL_ACTION_GROUP);
@@ -2182,6 +2187,94 @@ static bool install_checked_hook(const char *label, uint32_t va,
 }
 
 #include "world_db_m3_runtime.inc"
+
+/* Only the current, generation-matched actor can be safely dereferenced.
+ * On despawn, discard references without touching the old player or models. */
+static void wdb_leave_style(void *pl) {
+    wdb_claw_leave(pl);
+    g_active_hunter = (MhguHunterRef){0};
+    g_active_base_style = 0u;
+    /* Keep the exported ABI header. Avoid a freestanding __aeabi_memclr import. */
+    __builtin_memset_inline(&wdb_shared_state.enabled, 0,
+                            sizeof(wdb_shared_state) - offsetof(WdbSharedState, enabled));
+    clear_input_buf();
+    g_a_consumed_press = g_x_consumed_press = false;
+    g_toggle_cooldown = g_toggle_stam_grace = g_cancel_cooldown = 0u;
+    g_cur_act_grp = g_cur_act_id = g_last_grp = g_last_act = 0xFFFFu;
+    g_last_mod_grp = g_last_mod_act = 0xFFFFu;
+    g_cur_act_frames = g_last_mod_seq = g_hist_count = 0u;
+    g_prev_demon_gauge = 0;
+    g_gauge_frac_accum = 0.0f;
+    __builtin_memset_inline(&g_turn_state, 0, sizeof(g_turn_state));
+    g_mhw_rt.last_area = 0xFFu;
+    g_mhw_rt.bind_seq = 0u;
+    g_mhw_rt.fsm_step_count = g_mhw_rt.link_bridge_count = g_mhw_rt.mbd_blend_count = 0u;
+    g_mhw_rt.hitstop_override_count = g_mhw_rt.floor_trans_count = g_mhw_rt.shake_fire_count = 0u;
+    wdb_air_reset(pl);
+    wdb_mhw_reset_runtime(pl);
+    wdb_restore_float(&g_evade_override, pl, UPL_INVINCIBLE_TIMER);
+    wdb_restore_float(&g_armor_override, pl, UPL_FLURRY_SUPERARMOR);
+    /* Do not revive elapsed hitstop when the native timer has returned to zero. */
+    if (pl && *(const volatile float *)((uint8_t *)pl + UPL_TRUE_HITSTOP_A) <= 0.0f &&
+        *(const volatile float *)((uint8_t *)pl + UPL_TRUE_HITSTOP_B) <= 0.0f) {
+        g_hitstop_override[0].pending = g_hitstop_override[1].pending = false;
+    }
+    wdb_restore_float(&g_hitstop_override[0], pl, UPL_TRUE_HITSTOP_A);
+    wdb_restore_float(&g_hitstop_override[1], pl, UPL_TRUE_HITSTOP_B);
+    wdb_m3_leave_style(pl);
+}
+
+/* Run at frame update even in the item box, and before command processing.
+ * Worker hooks never publish an active style from a cached weapon choice. */
+static bool wdb_refresh_style(void *pl) {
+    if (!sdk_on_game_thread()) return wdb_active_for(pl);
+    uint8_t weapon = 0, base = 0;
+    bool equipped = pl && read_weapon_style(pl, &weapon, &base) &&
+                    weapon == WEAPON_ID_DUAL_BLADES;
+    if (g_sdk_registered && !g_sdk_party)
+        g_sdk_party = sdk_find_service("mhgu::HunterPartyV1", SDK_MAGIC_HPT1);
+
+    MhguHunterRef current = {0};
+    uint32_t srg4_sel = (g_cfg_enable && g_sdk_registered && g_sdk_style_api && g_sdk_style_api->selected)
+                        ? g_sdk_style_api->selected(WEAPON_ID_DUAL_BLADES) : 0u;
+    bool selected = equipped && (srg4_sel == WORLD_DB_STYLE_ID);
+    bool resolved = pl && (equipped || g_active_hunter.player) && wdb_resolve_local(pl, &current);
+    bool same = resolved && g_active_hunter.player == pl &&
+                g_active_hunter.generation == current.generation && g_active_hunter.slot == current.slot;
+    uint32_t live_style = resolved ? g_sdk_party->style(&current) : 0u;
+    bool active = selected && live_style == WORLD_DB_STYLE_ID;
+    bool leaving = g_active_hunter.player && (!active || !same || base != g_active_base_style);
+    {
+        static uint32_t s_diag_style_sig = 0xFFFFFFFFu;
+        uint32_t sig = ((uint32_t)weapon & 0x1Fu) | (((uint32_t)base & 0xFu) << 5) |
+                       (((uint32_t)srg4_sel & 0xFFu) << 9) | (((uint32_t)resolved & 1u) << 17) |
+                       (((uint32_t)live_style & 0xFFu) << 18) | (((uint32_t)active & 1u) << 26);
+        if (g_cfg_log_transitions && sig != s_diag_style_sig) {
+            s_diag_style_sig = sig;
+            forge_log(FORGE_LOG_INFO,
+                      "[world_db_diag] style: pl=%p wp=%u base=%u srg4=%u res=%u hpt1=%u act=%u",
+                      pl, (unsigned)weapon, (unsigned)base, (unsigned)srg4_sel,
+                      (unsigned)resolved, (unsigned)live_style, (unsigned)active);
+        }
+    }
+    if (g_cfg_log_transitions && (leaving || (active && !g_active_hunter.player))) {
+        forge_log(FORGE_LOG_INFO, "[world_db] weapon=%u base=%u selected101=%u actor_style=%u active=%u",
+                  (unsigned)weapon, (unsigned)base, (unsigned)selected, (unsigned)live_style, (unsigned)active);
+    }
+    if (leaving) wdb_leave_style(same ? pl : NULL);
+    if (active && !g_active_hunter.player) {
+        g_prev_demon_gauge = *(const volatile int32_t *)((const uint8_t *)pl + UPL_DEMON_GAUGE);
+        g_active_base_style = base;
+        g_active_hunter = current;
+    }
+    wdb_shared_state.enabled = g_cfg_enable && g_sdk_registered && g_sdk_party &&
+                               g_sdk_party->resolve && g_sdk_party->style;
+    wdb_shared_state.control_scheme = (uint8_t)g_cfg_control_scheme;
+    wdb_shared_state.is_db_equipped = equipped;
+    wdb_shared_state.style_id = active ? WORLD_DB_STYLE_ID : base;
+    wdb_shared_state.style_active = active;
+    return active;
+}
 
 /* ============================================================================
  * Read-only Probe (kept for M3 research)
@@ -2274,11 +2367,6 @@ FORGE_EXPORT void forge_onInit(void) {
         forge_log(FORGE_LOG_WARN, "[world_db_m2] getParam opcode mismatch at 0x%08X (using fallback dash params)", addr);
     }
 
-    g_hook_arts_ok = install_checked_hook(
-        "getHunterArtSlotCount", VA_GET_ART_SLOTS,
-        OP0_GET_ART_SLOTS, OP1_GET_ART_SLOTS,
-        (void *)detour_get_art_slots, (void **)&g_orig_get_art_slots);
-
     g_hook_evade_ok = install_checked_hook(
         "setEvadeInvincible", VA_SET_EVADE_INVINCIBLE,
         OP0_SET_EVADE_INVINCIBLE, OP1_SET_EVADE_INVINCIBLE,
@@ -2317,28 +2405,10 @@ FORGE_EXPORT void forge_onUpdate(float dt) {
     if (test_used && !wdb_shared_state.style_active) test_flush();
 #endif
 
-    wdb_shared_state.enabled        = g_cfg_enable ? 1u : 0u;
-    wdb_shared_state.control_scheme = (uint8_t)g_cfg_control_scheme;
-
     void *pl = get_local_player();
-    if (!pl) {
-        wdb_shared_state.is_db_equipped = 0u;
-        wdb_shared_state.style_active   = 0u;
-        return;
-    }
-
-    uint8_t weapon = 0, style = 0;
-    if (!read_weapon_style(pl, &weapon, &style)) {
-        wdb_shared_state.is_db_equipped = 0u;
-        wdb_shared_state.style_active   = 0u;
-        return;
-    }
-
-    wdb_shared_state.is_db_equipped   = (weapon == WEAPON_ID_DUAL_BLADES) ? 1u : 0u;
-    g_last_is_db_known                = (weapon == WEAPON_ID_DUAL_BLADES);
-    bool style_active_now             = (wdb_shared_state.is_db_equipped && is_style_selected(style));
-    wdb_shared_state.style_id         = (g_sdk_registered && style_active_now) ? (uint8_t)WORLD_DB_STYLE_ID : style;
-    wdb_shared_state.style_active     = style_active_now ? 1u : 0u;
+    if (!wdb_refresh_style(pl)) return;
+    wdb_air_watchdog(pl);
+    wdb_claw_watchdog(pl);
     wdb_shared_state.action_group     = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_ACTION_GROUP);
     wdb_shared_state.action_id        = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_ACTION_ID);
     wdb_shared_state.action_flags     = *(const volatile uint32_t *)((const uint8_t *)pl + UPL_ACTION_FLAGS);
@@ -2348,22 +2418,12 @@ FORGE_EXPORT void forge_onUpdate(float dt) {
     wdb_shared_state.is_demon_mode    = is_demon_mode(pl) ? 1u : 0u;
     wdb_shared_state.is_archdemon     = is_archdemon_active(pl) ? 1u : 0u;
 #ifdef WDB_TEST_PROBE
-    if (style_active_now) test_update(pl);
+    test_update(pl);
 #endif
-
-    if (!g_logged_quest_diag && wdb_shared_state.is_db_equipped) {
-        g_logged_quest_diag = true;
-        forge_log(FORGE_LOG_INFO,
-                  "[world_db_m2] quest diag: weapon=11 sdk_reg=%u sdk_sel=%u style=%u active=%u stam=%.1f/%.1f",
-                  (unsigned)g_sdk_registered, (unsigned)g_sdk_selected_cache,
-                  (unsigned)style, (unsigned)style_active_now,
-                  (double)wdb_shared_state.stamina, (double)g_hud_stamina_max);
-    }
 
     int32_t cur_gauge = *(const volatile int32_t *)((const uint8_t *)pl + UPL_DEMON_GAUGE);
     /* World Demon gauge build multiplier when landing attacks in Demon Mode */
-    if (g_cfg_enable && g_cfg_demon_economy_on && wdb_shared_state.style_active &&
-        wdb_shared_state.is_demon_mode && g_cfg_gauge_gain_mult > 1.01f) {
+    if (g_cfg_demon_economy_on && wdb_shared_state.is_demon_mode && g_cfg_gauge_gain_mult > 1.01f) {
         int32_t delta = cur_gauge - g_prev_demon_gauge;
         if (delta > 0 && delta <= 40 && cur_gauge < DEMON_GAUGE_MAX) {
             g_gauge_frac_accum += (float)delta * (g_cfg_gauge_gain_mult - 1.0f);
@@ -2378,8 +2438,6 @@ FORGE_EXPORT void forge_onUpdate(float dt) {
     }
     g_prev_demon_gauge = cur_gauge;
     wdb_shared_state.demon_gauge = cur_gauge;
-
-    if (!wdb_shared_state.is_db_equipped) return;
 
     /* Record action transitions for telemetry / calibration */
     if (wdb_shared_state.action_group != g_last_grp ||
@@ -2424,7 +2482,12 @@ FORGE_EXPORT void forge_onImGuiFreeRender(void) {
 #ifdef WDB_TEST_PROBE
     test_ms = (uint32_t)((float)igGetTime() * 1000.0f);
 #endif
-    if (!g_cfg_enable || !g_cfg_show_hud || !wdb_shared_state.style_active) return;
+    void *pl = get_local_player();
+    if (!wdb_active_for(pl)) return;
+
+    wdb_claw_draw_tender_scars();
+
+    if (!g_cfg_show_hud) return;
 
     ImGuiIO_Guest *io = igGetIO_Nil();
     ImDrawList *dl = igGetForegroundDrawList_Nil();
@@ -2504,26 +2567,23 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
         return;
     }
 
-    if (g_sdk_registered) {
+    if (g_sdk_registered && (!g_sdk_party || !g_sdk_party->resolve || !g_sdk_party->style)) {
+        igText("缺少 HunterPartyV1，世界双剑已停用。");
+    } else if (g_sdk_registered) {
         igTextColored((ImVec4){0.45f, 1.0f, 0.55f, 1.0f},
                       "独立风格已注册: %s (ID=%u | 状态=%s | 手册=%s)",
                       g_world_style_name, (unsigned)WORLD_DB_STYLE_ID,
-                      g_sdk_selected_cache ? "已装备" : "未装备",
+                      wdb_shared_state.style_active ? "生效中" : "未生效",
                       g_sdk_manual_ok ? "已载入" : "未载入");
         igText("请在道具箱【切换风格】中选择「%s」启用（不干扰原版风格与极之形）", g_world_style_name);
     } else {
         igTextColored((ImVec4){1.0f, 0.80f, 0.35f, 1.0f},
-                      "未检测到 0-mhgu-sdk (当前为兼容回退模式, rc=%u)",
+                      "独立风格未注册，世界双剑已停用 (rc=%u)",
                       (unsigned)g_sdk_reg_err);
     }
 
     igCheckbox("启用世界风格双剑战斗机制", &g_cfg_enable);
     igCheckbox("显示左下角鬼人/耐力/无敌帧 HUD", &g_cfg_show_hud);
-
-    if (!g_sdk_registered) {
-        const char *scopes = "全部狩猎风格 (推荐)\0仅工会风格 (独立世界风格)\0仅强袭风格\0仅空战风格\0仅武士道风格\0仅炼金风格\0仅勇气风格\0";
-        igCombo_Str("生效风格范围 (兼容模式)", &g_cfg_style_scope, scopes, 7);
-    }
 
     const char *schemes = "GU 按键 (R 鬼人化)\0世界按键 (ZR 鬼人化)\0";
     igCombo_Str("鬼人键位方案", &g_cfg_control_scheme, schemes, 2);
@@ -2537,7 +2597,7 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
     igCheckbox("鬼人/强化按 A 直接派生小陀螺突进连斩 (0x3B/0x3C)", &g_cfg_world_rush_cancel);
     igSliderInt("派生取消窗口微调 (0=原版LMT帧, 负值更早)", &g_cfg_cancel_frame_offset, -10, 10, "%+d LMT帧", 0);
 
-    igSliderFloat("鬼人滑步距离倍率 (1.50x=长一半)", &g_cfg_dash_dist_scale, 1.00f, 2.00f, "%.2fx", 0);
+    igSliderFloat("鬼人滑步距离倍率 (1.50x=回避距离UP)", &g_cfg_dash_dist_scale, 1.00f, 3.00f, "%.2fx", 0);
     igCheckbox("世界原版滑步后摇节奏 (18f出刀/22f连滑/25f自由跑)", &g_cfg_dash_recovery_half);
     igSliderFloat("全招式攻速整体倍率 (1.00x=世界视频基准)", &g_cfg_motion_speed_mult, 0.80f, 1.30f, "%.2fx", 0);
     igSliderFloat("双刀基础攻击距离倍率 (2.50x=全招式翻倍)", &g_cfg_hitbox_reach_scale, 1.00f, 6.00f, "%.2fx", 0);
@@ -2558,7 +2618,6 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
         igSliderInt("小陀螺(瞬锁)/乱舞起手最大转向角", &g_cfg_turn_heavy_max_deg, 0, 90, "±%d°", 0);
         igSliderInt("左右回旋斩专属自由转向速度", &g_cfg_turn_spin_deg, 0, 45, "%d°/f", 0);
     }
-    igCheckbox("双刀解锁 3 个狩技槽 (道具箱/战斗HUD通用)", &g_cfg_three_art_slots);
 
     igSeparator();
     igCheckbox("启用世界风格鬼人持续耐力与鬼人槽续航", &g_cfg_demon_economy_on);
@@ -2572,6 +2631,10 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
     igTextColored((ImVec4){1.0f, 0.45f, 0.45f, 1.0f}, "M3 视听质感与《世界》动作重定向:");
     igCheckbox("启用《世界》双刀原包音效 (world_db_audio.arc)", &g_cfg_m3_audio_on);
     igCheckbox("启用《世界》原版克制特效与微光 (world_db_fx.arc)", &g_cfg_m3_fx_on);
+    igCheckbox("启用软化部位白色爪痕标记 (3分钟/零闪烁)", &g_cfg_tender_fx_on);
+    if (g_cfg_tender_fx_on) {
+        igSliderFloat("  └ 软化爪痕大小倍率", &g_cfg_tender_fx_scale, 0.60f, 1.60f, "%.2fx", 0);
+    }
     igCheckbox("启用《世界》双刀动作重定向 (66全量动作/3个LinkMotion/量化反手握姿)", &g_cfg_m3_mot_on);
     if (g_cfg_m3_mot_on) {
         igCheckbox("  └ 重定向全套《世界》战斗动作与动态分段变速曲线 (B1)", &g_cfg_m3_mot_attacks_on);
@@ -2625,13 +2688,12 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
            (double)g_dbg_cur_speed);
 
     igSeparator();
-    igText("Hooks: Evade=%s Dash=%s Exec=%s Disp=%s Demon=%s Arts=%s | API: Act=%s Yaw=%s R=%s Prm=%s",
+    igText("Hooks: Evade=%s Dash=%s Exec=%s Disp=%s Demon=%s | API: Act=%s Yaw=%s R=%s Prm=%s",
            g_hook_evade_ok    ? "OK" : "FAIL",
            g_hook_dash_ok     ? "OK" : "FAIL",
            g_hook_exec_ok     ? "OK" : "FAIL",
            g_hook_dispatch_ok ? "OK" : "FAIL",
            g_hook_demon_ok    ? "OK" : "FAIL",
-           g_hook_arts_ok     ? "OK" : "FAIL",
            g_fn_action_ok     ? "OK" : "FAIL",
            g_fn_yaw_ok        ? "OK" : "FAIL",
            g_fn_rmask_ok      ? "OK" : "DEF",
@@ -2667,7 +2729,7 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
            (unsigned)g_dbg_pad_comb);
 
     if (igCollapsingHeader_TreeNodeFlags("开发者诊断 / 动作历史与内存探测器", 0)) {
-        igCheckbox("将双刀动作切换记录写入 log.txt", &g_cfg_log_transitions);
+        igCheckbox("将风格与双刀动作切换记录写入 log.txt", &g_cfg_log_transitions);
 
         igTextColored((ImVec4){0.75f, 0.88f, 1.0f, 1.0f}, "最近动作切换:");
         uint32_t shown = (g_hist_count < HIST_CAP) ? g_hist_count : HIST_CAP;

@@ -109,7 +109,7 @@ class ClipSpec:
     ch0_move_frame: Optional[int] = None
 
 
-# Full non-Iceborne, non-slope/wall-run MHW World Dual Blades clip catalog (66 clips).
+# World Dual Blades clip catalog including the Iceborne Clutch Claw Uppercut.
 # Slots 1..13 preserve legacy numbering for backward compatibility; ch0_move_frame is
 # auto-populated from MHW w02_00.lmt PlMotionInput.mFlag bit 0 (free-move cancel frame).
 SELECTED_CLIPS: List[ClipSpec] = [
@@ -190,6 +190,13 @@ SELECTED_CLIPS: List[ClipSpec] = [
     ClipSpec(64, "WDB_MOT_DEMON_DASH_TO_RUN",     33,   4,   "MHW[33]  Demon Dash Seamless To Run"),
     ClipSpec(65, "WDB_MOT_DODGE_TO_MOVE",         14,   4,   "MHW[14]  Dodge To Move Transition"),
     ClipSpec(66, "WDB_MOT_DEMON_IDLE_FAST",       26,   26,  "MHW[26]  Demon Short Idle Loop"),
+
+    ClipSpec(67, "WDB_MOT_CLAW_UPPERCUT",        329,  107, "MHW[329] Clutch Claw Uppercut"),
+    ClipSpec(68, "WDB_MOT_CLAW_FINISH",          330,  121, "MHW[330] Clutch Claw Hit Move / Pull"),
+    ClipSpec(69, "WDB_MOT_CLAW_LAND",            331,  101, "MHW[331] Clutch Claw Cling Transition"),
+    ClipSpec(70, "WDB_MOT_CLAW_STICK_ATK",       342,  121, "MHW[342] Combo Claw EM Stick Attack"),
+    ClipSpec(71, "WDB_MOT_CLAW_STICK_FALL",      343,  121, "MHW[343] Combo Claw EM Stick Fall Loop"),
+    ClipSpec(72, "WDB_MOT_CLAW_STICK_LAND",      344,  101, "MHW[344] Combo Claw EM Stick Landing"),
 ]
 
 
@@ -770,6 +777,13 @@ def retarget_clip(
         pr = mhw_clip.pos[-1][f][:3] if -1 in mhw_clip.pos else ZERO_V
         if not all(math.isfinite(c) for c in pr):
             raise ValueError(f"Non-finite root position at slot {spec.mhw_slot} frame {f}")
+        # MHW[331/342/343] store a constant Y height baseline (+116.8 / +100.0) in bone=-1
+        # with pelvis bone=0 expressed relative to that baseline. MHGU bone=255 is delta root
+        # motion, so fold the constant root Y baseline into pelvis Y.
+        if spec.mhw_slot in (331, 342, 343):
+            base_y = mhw_clip.pos[-1][0][1] if (-1 in mhw_clip.pos and mhw_clip.pos[-1]) else 0.0
+            hip_positions[-1] = (p_hip[0], p_hip[1] + base_y, p_hip[2])
+            pr = (pr[0], pr[1] - base_y, pr[2])
         root_positions.append(pr)
 
     loop_err_deg = max(q_angle_deg(rotations[b][0], rotations[b][-1]) for b in mhgu_bones)

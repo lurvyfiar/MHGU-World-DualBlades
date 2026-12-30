@@ -156,7 +156,7 @@
    - 校验 `lmt != NULL`、`(*(uint8_t *)((uintptr_t)lmt + 0x50) & 1) != 0` 及 `rMotionList_hasSlot(lmt, 1) != 0`；
    - 原子缓存 `lmt` 指针供后续动作复用（失败时调用 `rResource_release(lmt)`）。
 3. **挂载到玩家动作银行**（运行时首次播放前）：
-   - 扫描 `uPlayer + 0x0F24..0x0F40`（`bank = 8..15`）：若已存在 `lmt` 则复用该 `bank`；否则找首个为 `NULL` 的 `bank`，调用 `uPlayer_setMotionList(player, lmt, bank)`。
+   - 在确认本地猎人已装备 101 后扫描 `uPlayer + 0x0F24..0x0F40`（`bank = 8..15`）：若已存在 `lmt` 则复用该 `bank`；否则找首个为 `NULL` 的 `bank`，调用 `uPlayer_setMotionList(player, lmt, bank)`。
 4. **合成 16 位引擎动作 ID**：
    - `motion_id = (bank << 8) | slot_id`（例如 `bank = 8, slot_id = 1` → `0x0801`，即 `WDB_MOT_DEMON_RUN_LOOP`）。
    - 注意：`slot_id` 统一保持在 `1..127`（`< 0x80`），兼容女性角色可选 `slot_id | 0x80` 探测逻辑且无符号扩展冲突。
@@ -173,3 +173,17 @@
    - `mhgu::StylePreloadV1`（`SPL1`）：在进图/切装时主线程预加载 `player\mot\world_db\0`（避免战斗首帧卡顿或异步缺资源）。
 2. **按需**：
    - `mhgu::StylePlaybackV1`（`SPB1`）：当需要由 SDK 自动接管自定义 `action_id`（`group == 0x10`）动作播放或联机同步时绑定；若仅在既有原生动作中直接把 `uPlayer` 的自定义 LMT bank 切到 `(bank << 8) | slot`，也可仅靠 `ARV1 + SPL1 + uPlayer_setMotionList` 独立运行，无需强制注册 `SRL4`/`SWG1`/`SRS1` 等其他 Frontier 服务。
+
+## 本地猎人的风格判断与卸载
+
+下表偏移均相对本机对应的 NRO。原生装备字节 `+0x4D9` 只用来检测载体变化，已有 101 生效时它仍为 5 的记录。
+
+| 接口 | 实证和用途 |
+| --- | --- |
+| `StyleRegistryV4`（SRG4） | `mhgu-sdk.nro` 的 `0x1CAB34 + 4` 指向 `0x1101B0`。查询会尝试当前装备记录，随后可回退到 `0x110094` 的按武器查询。极之形双剑在 `0x1A29C`、霸玉弓在 `0x137F0` 读取此入口。 |
+| `HunterPartyV1`（HPT1） | SDK 在 `0x1A4B30` 发布表 `0x1D46CC`。偏移 `+4` 的 `0x10E904` 解析玩家为 12 字节句柄。偏移 `+0x20` 的 `0x10E3BC` 核对玩家、代次、类型、槽位后返回风格。极之形双剑在 `0x8284` 调用 `0x1AACC`，经 `0x1AB40` 和 `0x1ABEC` 使用这两个入口。 |
+| 狩技槽 | SDK 在 `0x152978` 读取注册描述的 `+0x11`。101 已声明 3 槽，插件无需拦截原生风格查询。 |
+
+SPL1 仅预热动作资源。游戏 `main_text + 0x957400` 支持传入空资源释放旧引用并标记受影响的动作层。退出时仅对仍属同一猎人、且资源指针仍匹配的自有 bank 执行卸载。
+
+实机回归时打开 Forge 的风格与动作切换日志。装备 101 后从道具箱直接切到勇气，再用装备组合切换到其余原生风格，检查 `active=0`、原生槽位和招式。最后重新选择 101，确认三槽、鬼人化入口和动作映射恢复。若 SRG4 与 HPT1 都持续返回 101，需要保留日志进一步检查 SDK 的选择状态。

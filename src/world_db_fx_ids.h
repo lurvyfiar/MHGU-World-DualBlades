@@ -29,7 +29,7 @@
 /* Private zero-conflict ARC & PEL identifiers */
 #define WDB_FX_ARC_PATH               "arc/forge/world_db_fx"
 #define WDB_FX_PEL_PATH               "effect/pel/pl/world_db_fx"
-#define WDB_FX_ARC_ENTRY_COUNT        63u
+#define WDB_FX_ARC_ENTRY_COUNT        116u
 #define WDB_FX_PEL_SECTION            2u /* sec2: world-space / runtime emit */
 
 /* ----------------------------------------------------------------------------
@@ -192,6 +192,16 @@
 #define WDB_FX_UID_FLURRY_FINISHER      0x3D0Cu /* Blade Dance (乱舞) finisher cross rend */
 #define WDB_FX_UID_HEAVY_SLASH_ARC      0x3D0Du /* Heavy / Sixfold slash wide crimson-black arc */
 #define WDB_FX_UID_HEAVY_FINISHER_FLASH 0x3D0Eu /* Heavy slash / finisher crimson impact flash */
+#define WDB_FX_UID_TENDER_BURST_S       0x3D0Fu /* Tenderize completion amber-gold burst (compact) */
+#define WDB_FX_UID_TENDER_BURST_M       0x3D10u /* Tenderize completion amber-gold burst (standard) */
+#define WDB_FX_UID_TENDER_BURST_L       0x3D11u /* Tenderize completion amber-gold burst (large) */
+#define WDB_FX_UID_TENDER_AURA_S        0x3D12u /* Tenderized part breathing mist + sparks (compact) */
+#define WDB_FX_UID_TENDER_AURA_M        0x3D13u /* Tenderized part breathing mist + sparks (standard) */
+#define WDB_FX_UID_TENDER_AURA_L        0x3D14u /* Tenderized part breathing mist + sparks (large) */
+#define WDB_FX_UID_TENDER_WARN_S        0x3D15u /* Tenderized part <20s expiring blink (compact) */
+#define WDB_FX_UID_TENDER_WARN_M        0x3D16u /* Tenderized part <20s expiring blink (standard) */
+#define WDB_FX_UID_TENDER_WARN_L        0x3D17u /* Tenderized part <20s expiring blink (large) */
+#define WDB_FX_UID_TENDER_FLASH_M       0x3D18u /* Tenderized part crisp white-gold fracture flash */
 
 typedef enum WdbFxEventId {
     WDB_FX_EVT_DEMON_ENTER_BURST = 0,
@@ -209,6 +219,16 @@ typedef enum WdbFxEventId {
     WDB_FX_EVT_FLURRY_FINISHER,
     WDB_FX_EVT_HEAVY_SLASH_ARC,
     WDB_FX_EVT_HEAVY_FINISHER_FLASH,
+    WDB_FX_EVT_TENDER_BURST_S,
+    WDB_FX_EVT_TENDER_BURST_M,
+    WDB_FX_EVT_TENDER_BURST_L,
+    WDB_FX_EVT_TENDER_AURA_S,
+    WDB_FX_EVT_TENDER_AURA_M,
+    WDB_FX_EVT_TENDER_AURA_L,
+    WDB_FX_EVT_TENDER_WARN_S,
+    WDB_FX_EVT_TENDER_WARN_M,
+    WDB_FX_EVT_TENDER_WARN_L,
+    WDB_FX_EVT_TENDER_FLASH_M,
     WDB_FX_EVT_COUNT
 } WdbFxEventId;
 
@@ -255,6 +275,17 @@ static const WdbFxEventSpec __attribute__((unused)) WDB_FX_EVENT_TABLE[WDB_FX_EV
     { WDB_FX_UID_HEAVY_SLASH_ARC,      WDB_FX_PEL_SECTION, 1u,  56.0f, 100.0f,   0.0f, 0.60f,  6u, 0u },
     /* WDB_FX_EVT_HEAVY_FINISHER_FLASH (unused in MHW restrained profile) */
     { WDB_FX_UID_HEAVY_FINISHER_FLASH, WDB_FX_PEL_SECTION, 1u,  60.0f, 102.0f,   0.0f, 0.30f, 10u, 0u },
+    /* Tenderized monster part amber-gold & white-gold VFX (world-space anchored) */
+    { WDB_FX_UID_TENDER_BURST_S,       WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 0.62f,  1u, 0u },
+    { WDB_FX_UID_TENDER_BURST_M,       WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 0.86f,  1u, 0u },
+    { WDB_FX_UID_TENDER_BURST_L,       WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 1.18f,  1u, 0u },
+    { WDB_FX_UID_TENDER_AURA_S,        WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 0.50f,  1u, 0u },
+    { WDB_FX_UID_TENDER_AURA_M,        WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 0.72f,  1u, 0u },
+    { WDB_FX_UID_TENDER_AURA_L,        WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 1.02f,  1u, 0u },
+    { WDB_FX_UID_TENDER_WARN_S,        WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 0.56f,  1u, 0u },
+    { WDB_FX_UID_TENDER_WARN_M,        WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 0.80f,  1u, 0u },
+    { WDB_FX_UID_TENDER_WARN_L,        WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 1.10f,  1u, 0u },
+    { WDB_FX_UID_TENDER_FLASH_M,       WDB_FX_PEL_SECTION, 0u,   0.0f,   0.0f,   0.0f, 0.68f,  1u, 0u },
 };
 
 static inline __attribute__((unused)) const WdbFxEventSpec *wdb_fx_get_spec(WdbFxEventId evt) {
