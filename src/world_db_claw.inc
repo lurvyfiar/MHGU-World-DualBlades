@@ -21,8 +21,8 @@ typedef struct {
 } ClawContact;
 typedef struct {
     ClawPhase phase;
-    uint8_t slot, area, age, next_hit, owned_hits, cancel;
-    uint16_t carrier, bone;
+    uint8_t slot, area, next_hit, owned_hits, cancel;
+    uint16_t age, carrier, bone;
     ClawPart target;
     AirVec anchor;
     float ground_y, last_frame;
@@ -88,7 +88,26 @@ static bool wdb_pos_lock_active(const void *pl) {
     return false;
 }
 
+static bool wdb_claw_fall_guard_active(const void *pl) {
+    if (!pl || pl != (const void *)g_active_hunter.player) return false;
+    return g_claw.phase == CLAW_FLIP || g_claw.phase == CLAW_FALL;
+}
+
 static uint32_t detour_act38(void *pl, uint32_t arg1) {
+    if (wdb_claw_fall_guard_active(pl)) {
+        /* Preserve native gravity (0x00739F4C) and landing check (0x004A84D8 -> 0x10A)
+         * during CLAW_FLIP / CLAW_FALL, while clearing pl[0x4b6] bit 2 so 0x013BE0DC
+         * isMotionEnd() never overrides MHW[342]/MHW[343] with vanilla 5026 (phase 3). */
+        CLAW_U8(pl, 0x4b6) &= (uint8_t)~4u;
+        if (CLAW_U8(pl, UPL_ACT_PHASE) == 3u) CLAW_U8(pl, UPL_ACT_PHASE) = 2u;
+        uint32_t ret = g_orig_act38(pl, arg1);
+        if (CLAW_U16(pl, UPL_ACTION_GROUP) == W11_GRP_WEAPON &&
+            CLAW_U16(pl, UPL_ACTION_ID) == AIR_SPIN_ACT) {
+            CLAW_U8(pl, 0x4b6) &= (uint8_t)~4u;
+            if (CLAW_U8(pl, UPL_ACT_PHASE) == 3u) CLAW_U8(pl, UPL_ACT_PHASE) = 2u;
+        }
+        return ret;
+    }
     if (!wdb_pos_lock_active(pl)) return g_orig_act38(pl, arg1);
     ++g_trace_act38_calls;
     if (g_trace_act38_calls == 1u || (g_trace_act38_calls & 15u) == 0u) {
@@ -903,16 +922,27 @@ static bool wdb_claw_command(void *pl, uint16_t grp, uint16_t act) {
 static void claw_land(void *pl, bool fall) {
     claw_clear_hits(pl);
     uint16_t grp = CLAW_U16(pl,UPL_ACTION_GROUP), act = CLAW_U16(pl,UPL_ACTION_ID);
-    if (fall && dispatch_world_action(pl,W11_GRP_WEAPON,AIR_EXIT_ACT,0,0)) {
-        g_claw.phase = CLAW_FALL;
-        g_claw.carrier = AIR_EXIT_ACT;
-        g_claw.age = 0;
-        CLAW_U8(pl,UPL_AIRBORNE) = 2;
-        air_bind(pl, WDB_MOT_CLAW_STICK_FALL);
-        AirVec fwd = air_axis(pl);
-        air_write(pl,AIR_VEL,(AirVec){-3.5f*fwd.x, 3.0f, -3.5f*fwd.z});
-        air_write(pl,AIR_ACC,(AirVec){0,-0.35f,0});
-    } else if (!claw_enter(pl,CLAW_LAND,78,grp,act)) {
+    if (fall) {
+        /* Stay on airborne carrier AIR_SPIN_ACT (0x38, phase=2) instead of AIR_EXIT_ACT (0x22)
+         * so phase 0 never overwrites MHW[343] with vanilla 5153/5026 and detour_act38 keeps
+         * isMotionEnd() blocked all the way until landing. */
+        bool on_air_carrier = (grp == W11_GRP_WEAPON && act == AIR_SPIN_ACT) ||
+                              dispatch_world_action(pl, W11_GRP_WEAPON, AIR_SPIN_ACT, 0, 0);
+        if (on_air_carrier && air_bind_blend(pl, WDB_MOT_CLAW_STICK_FALL, 8.0f)) {
+            g_claw.phase = CLAW_FALL;
+            g_claw.carrier = AIR_SPIN_ACT;
+            g_claw.slot = WDB_MOT_CLAW_STICK_FALL;
+            g_claw.age = 0;
+            CLAW_U8(pl, 0x4b6) &= (uint8_t)~4u;
+            CLAW_U8(pl, UPL_AIRBORNE) = 2;
+            CLAW_U8(pl, UPL_ACT_PHASE) = 2;
+            AirVec fwd = air_axis(pl);
+            air_write(pl, AIR_VEL, (AirVec){-3.5f*fwd.x, 3.0f, -3.5f*fwd.z});
+            air_write(pl, AIR_ACC, (AirVec){0.0f, -0.35f, 0.0f});
+            return;
+        }
+    }
+    if (!claw_enter(pl,CLAW_LAND,78,grp,act)) {
         claw_recover(pl);
     }
 }
@@ -924,29 +954,50 @@ static bool wdb_claw_dispatch(void *pl) {
         return false;
     }
     unsigned age = ++g_claw.age;
+    uint16_t grp = CLAW_U16(pl,UPL_ACTION_GROUP), act = CLAW_U16(pl,UPL_ACTION_ID);
     if (g_claw.phase == CLAW_FALL) {
-        if (!CLAW_U8(pl,UPL_AIRBORNE)) claw_land(pl,false);
-        else if (age >= 120u) claw_reset(pl);
+        if (!CLAW_U8(pl,UPL_AIRBORNE)) {
+            claw_land(pl,false);
+        } else if (grp != W11_GRP_WEAPON || act != g_claw.carrier) {
+            if (grp == W11_GRP_COMMON && act == 0x10Au) claw_land(pl,false);
+            else claw_reset(pl);
+        } else if (age >= 1800u) {
+            claw_reset(pl);
+        } else {
+            CLAW_U8(pl, 0x4b6) &= (uint8_t)~4u;
+            if (CLAW_U8(pl, UPL_ACT_PHASE) == 3u) CLAW_U8(pl, UPL_ACT_PHASE) = 2u;
+            if (wdb_get_active_custom_slot(pl) != WDB_MOT_CLAW_STICK_FALL) {
+                air_bind_blend(pl, WDB_MOT_CLAW_STICK_FALL, 6.0f);
+            }
+        }
         return true;
     }
-    uint16_t grp = CLAW_U16(pl,UPL_ACTION_GROUP), act = CLAW_U16(pl,UPL_ACTION_ID);
     if (g_claw.phase == CLAW_FLIP) {
         if (!CLAW_U8(pl,UPL_AIRBORNE)) {
             claw_land(pl,false);
             return true;
         }
         if (grp != W11_GRP_WEAPON || act != g_claw.carrier) {
-            claw_land(pl,false);
+            if (grp == W11_GRP_COMMON && act == 0x10Au) claw_land(pl,false);
+            else claw_reset(pl);
             return true;
         }
+        CLAW_U8(pl, 0x4b6) &= (uint8_t)~4u;
+        if (CLAW_U8(pl, UPL_ACT_PHASE) == 3u) CLAW_U8(pl, UPL_ACT_PHASE) = 2u;
         float f = get_anim_frame(pl);
         g_claw.last_frame = f;
-        if (f >= 125.0f || age >= 75u) {
-            /* Seamlessly enter MHW[343] falling loop if still airborne after MHW[342] backflip. */
-            if (air_bind(pl, WDB_MOT_CLAW_STICK_FALL)) {
+        if (f >= 126.5f || age >= 600u) {
+            /* Let MHW[342] finish its full backflip + natural upright recovery (at f=126.5,
+             * pose delta vs MHW[343][0] is ~2 deg) before blending into MHW[343].
+             * High age ceiling (600 ticks) prevents 144/240 FPS from cutting f<126.5 early. */
+            if (air_bind_blend(pl, WDB_MOT_CLAW_STICK_FALL, 3.0f)) {
                 g_claw.phase = CLAW_FALL;
                 g_claw.slot = WDB_MOT_CLAW_STICK_FALL;
                 g_claw.age = 0;
+                AirVec p = air_read(pl, AIR_POS);
+                forge_log(FORGE_LOG_INFO,
+                          "[WDB_TRACE][CLAW_FLIP_FALL] f=%.1f age=%u pos=(%.0f,%.0f,%.0f) vy=%.2f",
+                          f, age, p.x, p.y, p.z, CLAW_F32(pl, AIR_VEL+4));
             } else {
                 claw_land(pl,true);
             }
@@ -983,7 +1034,7 @@ static bool wdb_claw_dispatch(void *pl) {
     switch (g_claw.phase) {
     case CLAW_LINK:
         /* Transition at f >= 25 (6f before 31f clip end) so native carrier never drops to IDLE. */
-        if ((f >= 25.0f || age >= 45u) && !claw_enter(pl,CLAW_SHOT,69,grp,act)) claw_recover(pl);
+        if ((f >= 25.0f || age >= 180u) && !claw_enter(pl,CLAW_SHOT,69,grp,act)) claw_recover(pl);
         break;
     case CLAW_SHOT: {
         ClawContact hit;
@@ -1011,7 +1062,7 @@ static bool wdb_claw_dispatch(void *pl) {
                 break;
             }
         }
-        if (f >= 150.0f || age >= 130u) {
+        if (f >= 150.0f || age >= 600u) {
             forge_log(FORGE_LOG_INFO, "[WDB_TRACE][CLAW_SHOT_WHIFF] f=%.1f age=%u", f, age);
             /* MHW[329] already contains its own whiff recovery; never play landing on whiff. */
             claw_recover(pl);
@@ -1081,7 +1132,7 @@ static bool wdb_claw_dispatch(void *pl) {
             {20,0,23}, {29,1,23}, {36,0,23}, {37,1,23}, {40,0,23}, {47,1,23}
         };
         bool arrived;
-        if (age >= 240u || !claw_follow(pl,false,&arrived)) {
+        if (age >= 900u || !claw_follow(pl,false,&arrived)) {
             claw_land(pl,true);
         } else if (f >= 55.0f && g_claw.next_hit == sizeof(hits)/sizeof(hits[0])) {
             claw_mark();
@@ -1101,7 +1152,7 @@ static bool wdb_claw_dispatch(void *pl) {
         break;
     }
     case CLAW_LAND:
-        if (f >= 58.0f || age >= 80u) claw_recover(pl);
+        if (f >= 58.0f || age >= 360u) claw_recover(pl);
         break;
     default:
         break;

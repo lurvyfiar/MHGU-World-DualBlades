@@ -409,7 +409,7 @@ static bool g_fn_param_ok      = false;
  * ============================================================================ */
 static bool  g_cfg_enable              = true;
 static int   g_cfg_control_scheme      = 0;     /* 0=GU (R Demon), 1=World (ZR Demon) */
-static bool  g_cfg_show_hud            = true;
+static bool  g_cfg_show_hud            = false;
 
 /* World Dash & Evade */
 static bool  g_cfg_dash_iframe_on      = true;

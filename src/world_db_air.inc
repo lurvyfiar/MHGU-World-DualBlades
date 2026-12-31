@@ -341,16 +341,20 @@ static bool wdb_air_command(void *pl, uint16_t grp) {
     return true;
 }
 
-static bool air_bind(void *pl, uint8_t slot) {
+static bool air_bind_blend(void *pl, uint8_t slot, float blend) {
     if (!wdb_mot_ensure_bank(pl) || !g_fn_rmot_has_slot(g_mot_lmt_res,slot)) return false;
     /* setMotion accepts decimal bank*1000+slot, then vt[BC] packs it. */
-    g_orig_play_layer(pl,0,g_mot_bound_bank*1000u+slot,0x81,2,0,1);
+    g_orig_play_layer(pl,0,g_mot_bound_bank*1000u+slot,0x81,blend,0,1);
     if (wdb_get_active_custom_slot(pl) != slot) return false;
     g_mhw_rt.prev_mhw_slot = g_mhw_rt.cur_mhw_slot;
     g_mhw_rt.cur_mhw_slot = wdb_mhw_from_slot(slot);
     g_mhw_rt.cur_fsm_id = wdb_mhw_fsm_id_from_slot(g_mhw_rt.cur_mhw_slot);
     ++g_mhw_rt.bind_seq;
     return true;
+}
+
+static bool air_bind(void *pl, uint8_t slot) {
+    return air_bind_blend(pl, slot, 2.0f);
 }
 
 static bool air_carrier(void *pl, uint8_t slot) {

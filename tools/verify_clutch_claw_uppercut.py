@@ -10,6 +10,7 @@ import struct
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, 'build/arm-check')
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
@@ -49,7 +50,8 @@ hit_main = player + 0x3020
 hit_sub = player + 0x30d8
 row, choice, part, point = (scratch + i * 0x100 for i in range(4))
 ticks = 1000
-motions, spawned = [], []
+motions, blends, spawned = [], [], []
+act38_seen_end_flags = []
 
 
 def address(value):
@@ -141,6 +143,7 @@ put('g_orig_claw_evade', stub + 80)
 put('g_orig_claw_melee', G + 0x16dc6c)
 put('g_claw_ticks', stub + 176)
 put('g_claw_frequency', stub + 184)
+put('g_orig_act38', stub + 192)
 put('g_mot_lmt_res', lmt)
 put(lmt + 0x50, 1, 'B')
 put(player + 0xf24, lmt)
@@ -195,8 +198,10 @@ def engine_call(uc, pc, _size, _data):
     elif pc == stub + 112:
         assert a == player and b == 0
         slot = c % 1000
+        blend = struct.unpack('<f', struct.pack('<I', uc.reg_read(UC_ARM_REG_S0)))[0]
         put(player + 0x4b4, ((c // 1000) << 8) | slot, 'H')
         motions.append(slot)
+        blends.append(blend)
         result = 1
     elif pc == stub + 128:
         assert a == player and b in (0, 1) and c == 104 - b and d == 8
@@ -226,11 +231,20 @@ def engine_call(uc, pc, _size, _data):
     elif pc in (stub + 176, stub + 184):
         uc.reg_write(UC_ARM_REG_R0 + 1, 0)
         result = ticks if pc == stub + 176 else 1000
+    elif pc == stub + 192:
+        assert a == player
+        end_flag = (get(player + 0x4b6, 'B') >> 2) & 1
+        act38_seen_end_flags.append(end_flag)
+        if end_flag:
+            # Emulate native 0x013BE0DC..0x013BE104 snapping to 5026 + phase 3 on isMotionEnd()
+            put(player + 0x4b4, 0x51a, 'H')
+            put(player + 5, 3, 'B')
+        result = 0
     uc.reg_write(UC_ARM_REG_R0, result)
     uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
 
-u.hook_add(UC_HOOK_CODE, engine_call, begin=stub + 96, end=stub + 184)
+u.hook_add(UC_HOOK_CODE, engine_call, begin=stub + 96, end=stub + 192)
 
 
 def bind_pending():
@@ -277,7 +291,9 @@ def setup(slot=35, demon=1, custom=True):
     u.mem_write(player + 0x40, struct.pack('<fff', 0, 70, 100))
     action(16, 0x11)
     motions.clear()
+    blends.clear()
     spawned.clear()
+    act38_seen_end_flags.clear()
 
 
 def shot(slot=35):
@@ -366,7 +382,7 @@ assert spawned[-6:] == [0, 1, 0, 1, 0, 1] and get('g_mv_override_count') == 0
 frame(55)
 assert phase() == 6 and get(player + 0x2505, 'B') == 2
 assert call('detour_claw_hp', player, 0xffffffff, 0) == 222
-frame(125)
+frame(127)
 assert phase() == 7 and get(player + 0x2505, 'B') == 2
 put(player + 0x2505, 0, 'B')
 frame(0)
@@ -377,7 +393,7 @@ frame(27)
 command()
 bind_pending()
 assert not phase() and motions[-1] == 5
-print('Right spin link, native catch, MHW[330] pull+cling, X -> MHW[342] 6-hit MV23 + f55..125 backflip, MHW[343] fall, MHW[344] landing and A cancel')
+print('Right spin link, native catch, MHW[330] pull+cling, X -> MHW[342] 6-hit MV23 + f55..127 backflip, MHW[343] fall, MHW[344] landing and A cancel')
 
 near(melee(player), 0.5875)
 near(melee(player + 0x8000), 0.45)
@@ -412,11 +428,65 @@ assert phase() == 4  # still clinging just before 3s
 ticks += 2
 frame(0)
 assert phase() == 7  # dropped off at 3s timeout
+assert get(player + 0x250a, 'H') == 0x38 and get(player + 5, 'B') == 2
+assert motions[-1] == 71 and math.isclose(blends[-1], 8.0, abs_tol=1e-4)
 put(player + 0x2505, 0, 'B')
 frame(0)
 frame(60)
 assert not phase()
-print('Cling 3-second timeout drops cleanly without pressing X')
+print('Cling 3-second timeout drops cleanly on act 0x38 + MHW[343] without touching 0x22')
+
+# High-altitude finisher fall regression @ 144 FPS (df ~= 0.417 anim frames/tick):
+# must NOT cut MHW[342] backflip early at age=70 (f~=84), must wait until f>=126.5
+# (pose-matched to MHW[343][0], blend=3.0), detour_act38 clears isMotionEnd() across
+# 300+ ticks without snapping to vanilla 5026, and lands cleanly into MHW[344].
+shot()
+latch()
+for f_hit in (20, 29, 36, 37, 40, 47):
+    frame(f_hit)
+frame(55)
+assert phase() == 6 and get(player + 0x250a, 'H') == 0x38
+sim_f = 55.0
+for tick_i in range(1, 175):
+    sim_f += 60.0 / 144.0
+    put(player + 0x4b6, 0x04, 'B')
+    call('detour_act38', player, 1)
+    assert act38_seen_end_flags[-1] == 0 and get(player + 5, 'B') == 2
+    frame(sim_f)
+    if sim_f < 126.5:
+        assert phase() == 6 and (get(player + 0x4b4, 'H') & 0xff) == 70, f'cut early at tick={tick_i} f={sim_f:.2f}'
+    else:
+        assert phase() == 7 and motions[-1] == 71 and math.isclose(blends[-1], 3.0, abs_tol=1e-4)
+        break
+assert phase() == 7 and sim_f >= 126.5
+for tick_i in range(300):
+    put(player + 0x4b6, 0x04, 'B')  # simulate 51f loop wrap / isMotionEnd()
+    call('detour_act38', player, 1)
+    assert act38_seen_end_flags[-1] == 0 and get(player + 5, 'B') == 2
+    frame(tick_i % 51)
+    assert phase() == 7 and (get(player + 0x4b4, 'H') & 0xff) == 71
+put(player + 0x2505, 0, 'B')
+frame(0)
+bind_pending()
+assert phase() == 8 and motions[-1] == 72
+# At 144 FPS, 80 ticks is only ~33 anim frames: CLAW_LAND must stay active until f>=58
+for tick_i in range(100):
+    frame(tick_i * (60.0 / 144.0))
+    assert phase() == 8
+frame(60)
+assert not phase()
+print('144 FPS high-altitude CLAW_FLIP(f>=126.5)->CLAW_FALL(300 ticks, blend=3, isMotionEnd blocked)->MHW[344] landing')
+
+# Mid-air interruption during CLAW_FALL resets cleanly without forcing CLAW_LAND
+shot()
+latch(press_x=False)
+command(0x0080)  # B button voluntary drop
+frame(0)
+assert phase() == 7 and get(player + 0x250a, 'H') == 0x38 and motions[-1] == 71
+action(1, 0x40)  # monster knockback mid-air
+frame(0)
+assert phase() == 0
+print('Voluntary B-drop uses 0x38 + MHW[343], and mid-air knockback resets cleanly')
 
 shot()
 latch()
@@ -438,7 +508,7 @@ frame(0)
 assert not phase()
 shot()
 latch()
-for _ in range(250):
+for _ in range(910):
     frame(0)
 assert phase() == 7
 put(quest + 0x1c, 0)
