@@ -442,6 +442,50 @@ static bool claw_marked(void *em, uint32_t zone) {
     return found;
 }
 
+static float claw_soften_hz(float raw_hz) {
+    return (raw_hz > 0.0f) ? clampf(raw_hz * 0.75f + 25.0f, 45.0f, 100.0f) : 0.0f;
+}
+
+#define MHGU_TENDERIZE_SVC_NAME  "mhgu::TenderizeServiceV1"
+#define MHGU_TENDERIZE_SVC_MAGIC 0x544E4431u /* 'TND1' */
+
+typedef struct MhguTenderizeServiceV1 {
+    uint32_t version;
+    uint32_t (*query_zone)(void *monster, uint32_t zone, void *actor,
+                           uint8_t raw_hz, uint8_t *out_hz);
+} MhguTenderizeServiceV1;
+
+static uint32_t wdb_claw_query_zone(void *monster, uint32_t zone, void *actor,
+                                    uint8_t raw_hz, uint8_t *out_hz) {
+    if (!monster || zone >= 15u || !wdb_active_for(actor) || !claw_marked(monster, zone))
+        return 0u;
+    if (out_hz) {
+        *out_hz = (raw_hz > 0u) ? (uint8_t)claw_soften_hz((float)raw_hz) : 0u;
+    }
+    return 1u;
+}
+
+static MhguPublished g_tenderize_pub;
+static bool g_tenderize_published = false;
+static const MhguTenderizeServiceV1 g_tenderize_svc = {
+    .version = 1u,
+    .query_zone = wdb_claw_query_zone
+};
+
+static void wdb_claw_publish_service(void) {
+    if (g_tenderize_published) return;
+    if (!sdk_on_game_thread()) {
+        forge_log(FORGE_LOG_WARN, "[world_db] Not on game thread; skip TenderizeServiceV1 publish");
+        return;
+    }
+    if (sdk_publish_service(&g_tenderize_pub, MHGU_TENDERIZE_SVC_NAME,
+                            MHGU_TENDERIZE_SVC_MAGIC, &g_tenderize_svc)) {
+        g_tenderize_published = true;
+        forge_log(FORGE_LOG_INFO, "[world_db] Published %s (magic=0x%08X)",
+                  MHGU_TENDERIZE_SVC_NAME, MHGU_TENDERIZE_SVC_MAGIC);
+    }
+}
+
 static CLAW_GAME_FP float detour_claw_melee(void *mgr, void *em, const uint8_t *row, uint8_t *choice,
                                             float cut, float blunt, void *actor, uint32_t zone) {
     float raw = g_orig_claw_melee(mgr,em,row,choice,cut,blunt,actor,zone);
@@ -463,8 +507,8 @@ static CLAW_GAME_FP float detour_claw_melee(void *mgr, void *em, const uint8_t *
         slash = clampf(slash*m,0.0f,10000.0f);
         impact = clampf(impact*m,0.0f,10000.0f);
     }
-    float s_hz = (slash > 0.0f) ? clampf(slash * 0.75f + 25.0f, 45.0f, 100.0f) : 0.0f;
-    float i_hz = (impact > 0.0f) ? clampf(impact * 0.75f + 25.0f, 45.0f, 100.0f) : 0.0f;
+    float s_hz = claw_soften_hz(slash);
+    float i_hz = claw_soften_hz(impact);
     slash  = s_hz * (cut * 0.0001f);
     impact = i_hz * (blunt * 0.0001f);
     *choice = slash < impact;
@@ -1094,6 +1138,7 @@ static void wdb_claw_install(void) {
                          (void *)detour_pos_lock3,(void **)&g_orig_pos_lock3);
     install_checked_hook("traceChgAct",0x004831e0u,0xe92d4800u,0xe3a0cc25u,
                          (void *)detour_trace_chgact,(void **)&g_orig_trace_chgact);
+    wdb_claw_publish_service();
 }
 
 #undef CLAW_GAME_FP

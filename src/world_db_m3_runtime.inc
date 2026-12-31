@@ -1146,6 +1146,13 @@ static uint32_t detour_weapon_placement_sub(void *weapon, uint32_t owner, uint32
 
 /* C1 + C2: Data-driven per-blade MHW CollisionTimelineObject hit driver for ALL 66 MHW clips */
 static uint32_t detour_pma_tick(void *pl, uint32_t notify_mask) {
+    /* Restore real sharpness tier immediately after 0x013BC6DC..0x013BC720 passed,
+     * before any hit spawn or initPlayerHit (0x004B7C10) executes. */
+    if (g_flurry_sharp_guard.active && pl == g_flurry_sharp_guard.pl) {
+        *(volatile int32_t *)((uint8_t *)pl + UPL_SHARPNESS_LEVEL) = g_flurry_sharp_guard.saved_level;
+        g_flurry_sharp_guard.active = false;
+        g_flurry_sharp_guard.pl     = NULL;
+    }
     if (g_cfg_enable && g_cfg_m3_mot_on && g_fn_spawn_hit_ok &&
         wdb_active_for(pl)) {
         uint32_t slot = wdb_get_active_custom_slot(pl);

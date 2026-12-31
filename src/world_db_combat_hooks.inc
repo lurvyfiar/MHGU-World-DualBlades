@@ -193,7 +193,8 @@ static uint32_t detour_update_floor(void *pl, uint32_t b, uint32_t c, uint32_t d
                     if (is_demon_dash) {
                         /* Scale MHW Demon Dash root-motion directly by g_cfg_dash_dist_scale:
                          * 1.00x = raw MHW base (Z=2.0 / X=1.6 / B=2.2),
-                         * 1.50x (default) = 2.10x boost -> MHGU Evade Extender distance,
+                         * 1.15x (default) = 1.33x subtle boost,
+                         * 1.50x = 2.10x boost -> MHGU Evade Extender distance,
                          * up to 3.00x slider for user tuning. */
                         float dash_boost = 1.0f + (clampf(g_cfg_dash_dist_scale, 1.0f, 3.0f) - 1.0f) * 2.2f;
                         rz *= dash_boost;

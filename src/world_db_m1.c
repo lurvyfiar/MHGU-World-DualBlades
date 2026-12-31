@@ -73,6 +73,10 @@
 #define OP0_W11_DEMON_DASH        0xE92D41F0u
 #define OP1_W11_DEMON_DASH        0xED2D8B08u
 
+#define VA_W11_DEMON_FLURRY_1     0x013BC5F4u /* w11 act 0x12 (Blade Dance) handler */
+#define OP0_W11_DEMON_FLURRY_1    0xE92D4070u
+#define OP1_W11_DEMON_FLURRY_1    0xE24DD008u
+
 /* Verified global manager offsets relative to main_text */
 #define OFF_SPLAYER_MGR           0x01885B58u
 #define OFF_LOCAL_SLOT_MGR        0x0188CA48u
@@ -98,6 +102,7 @@
 #define UPL_HP                    0x13D6u /* int16_t */
 #define UPL_STAMINA               0x13E0u /* float: current stamina (max ~1500.0f; evade costs 150.0f) */
 #define UPL_STAMINA_MAX           0x13E4u /* float: current max stamina cap (verified at applyStamina 0x4A3F74) */
+#define UPL_SHARPNESS_LEVEL       0x13F0u /* int32_t: current sharpness tier (0=Red, 1=Orange, 2=Yellow..6=Purple) */
 #define UPL_PAD_HELD              0x13F4u /* uint16_t: menu-filtered native held buttons */
 #define UPL_PAD_TRIG              0x13F8u /* uint16_t: menu-filtered native rising-edge buttons */
 #define UPL_STICK_MAG             0x1410u /* uint16_t: left stick magnitude (>= 0x32 active) */
@@ -174,8 +179,8 @@
 #define W11_ACT_DEMON_EXIT        0x000Fu /* Vanilla exit Demon Mode (anim 0x139B) */
 #define W11_ACT_DEMON_SPIN_L      0x0010u /* Demon left roundslash (anim 0x13F3) */
 #define W11_ACT_DEMON_SPIN_R      0x0011u /* Demon right roundslash (anim 0x13F2) */
-#define W11_ACT_DEMON_FLURRY_1    0x0012u /* Blade Dance / Demon Flurry opener (anim 0x13F7) */
-#define W11_ACT_DEMON_FLURRY_2    0x0013u /* Blade Dance / Demon Flurry main body */
+#define W11_ACT_DEMON_FLURRY_1    0x0012u /* Blade Dance / Demon Flurry (anim 0x13F7) */
+#define W11_ACT_DEMON_FLURRY_2    0x0013u /* Low-sharpness (Red/Orange) Demon Dance abort stagger (anim 5221) */
 #define W11_ACT_EVADE_RISING      0x0015u /* Post-roll/dash rising slash (anim 0x13F6, flags 0x1000) */
 #define W11_ACT_DEMON_SLASH_1     0x0016u /* Demon Fangs (X opener, anim 0x13FE) */
 #define W11_ACT_DEMON_SLASH_2     0x0017u /* Twofold / Sixfold Demon Slash (X combo, anim 0x13FA) */
@@ -235,6 +240,7 @@ typedef void (*fn_exec_command_t)(void *player);
 typedef uint32_t (*fn_dispatch_t)(void *player);
 typedef void (*fn_w11_update_demon_t)(void *player);
 typedef void (*fn_w11_demon_dash_t)(void *player, uint32_t dir, uint32_t mode);
+typedef void (*fn_w11_demon_flurry1_t)(void *player, uint32_t mode);
 typedef void (*fn_vtable_demon_t)(void *player, uint32_t mode);
 
 /* ============================================================================
@@ -329,7 +335,7 @@ static const MhguStyle g_world_db_style = {
 static const char g_world_style_name[] = "世界风格双剑";
 static const char g_world_style_desc[] =
     "照搬世界双刀完整派生与360度自由转向，\r\n"
-    "进出鬼人化动作耐力消耗为0、滑步距离1.5倍。\r\n"
+    "进出鬼人化动作耐力消耗为0、滑步距离1.15倍。\r\n"
     "鬼人/强化按A直接出小陀螺突进连斩，\r\n"
     "收招按B鬼人滑步取消，开放3个狩技槽。\r\n"
     "详见猎人笔记的武器操作指南。";
@@ -340,7 +346,7 @@ static const char g_world_style_manual[] =
     "鬼人 {X}\t鬼人反手斩 → 二连/六连斩（末段可循环）\r\n"
     "鬼人/强化 {A}\t鬼人突进连斩（小陀螺）→ 左右回旋斩\r\n"
     "鬼人 {X}+{A}\t鬼人乱舞 / 鬼人强化 {X}+{A} 鬼人强化连斩\r\n"
-    "{B}\t1.5倍长距鬼人滑步（支持攻击后摇取消）\r\n"
+    "{B}\t1.15倍长距鬼人滑步（支持攻击后摇取消）\r\n"
     "滑步后 {A}/{X}\t派生小陀螺突进 / 鬼人反手斩\r\n"
     "{ANALOG}\t攻击起手与连段中360度自由转向\r\n"
     "狩技槽\t独立解锁3个狩技槽并单独存档\r\n"
@@ -348,7 +354,7 @@ static const char g_world_style_manual[] =
     "<COL FFD25AFF>世界风格双剑 特性说明</COL>\r\n"
     "・进/出鬼人化动作期间耐力消耗为0，鬼人化持续\r\n"
     "  期间按世界节奏正常消耗耐力（可在菜单微调）。\r\n"
-    "・鬼人滑步距离提升至1.5倍，无穿墙碰撞风险。\r\n"
+    "・鬼人滑步距离默认提升至1.15倍，无穿墙碰撞风险。\r\n"
     "・采用独立狩猎风格存档，不覆盖原版六种风格，\r\n"
     "  可与极之形双剑共存自由切换。";
 
@@ -375,14 +381,24 @@ static fn_change_action_t    g_fn_change_action       = NULL;
 static fn_set_evade_t        g_orig_set_evade         = NULL;
 static fn_exec_command_t     g_orig_exec_command      = NULL;
 static fn_dispatch_t         g_orig_dispatch          = NULL;
-static fn_w11_update_demon_t g_orig_w11_update_demon  = NULL;
-static fn_w11_demon_dash_t   g_orig_w11_demon_dash    = NULL;
+static fn_w11_update_demon_t   g_orig_w11_update_demon  = NULL;
+static fn_w11_demon_dash_t     g_orig_w11_demon_dash    = NULL;
+static fn_w11_demon_flurry1_t  g_orig_w11_demon_flurry1 = NULL;
+
+typedef struct WdbFlurrySharpGuard {
+    void    *pl;
+    int32_t  saved_level;
+    bool     active;
+} WdbFlurrySharpGuard;
+
+static WdbFlurrySharpGuard g_flurry_sharp_guard = { NULL, 0, false };
 
 static bool g_hook_evade_ok    = false;
 static bool g_hook_exec_ok     = false;
 static bool g_hook_dispatch_ok = false;
 static bool g_hook_demon_ok    = false;
 static bool g_hook_dash_ok     = false;
+static bool g_hook_flurry1_ok  = false;
 static bool g_fn_action_ok     = false;
 static bool g_fn_yaw_ok        = false;
 static bool g_fn_rmask_ok      = false;
@@ -398,7 +414,7 @@ static bool  g_cfg_show_hud            = true;
 /* World Dash & Evade */
 static bool  g_cfg_dash_iframe_on      = true;
 static int   g_cfg_dash_iframes        = 10;    /* 30fps frames (~0.33s) */
-static float g_cfg_dash_dist_scale     = 1.50f; /* 1.50x Demon Dash distance (+50%) */
+static float g_cfg_dash_dist_scale     = 1.15f; /* 1.15x Demon Dash distance (+15% default) */
 static float g_cfg_dash_stamina_refund = 45.0f; /* Stamina refunded on Demon/Archdemon dash (1500 scale; dash costs 150) */
 static bool  g_cfg_dash_recovery_half  = true;  /* MHW video-aligned dash recovery (18f atk / 22f chain / 25f run) */
 static float g_cfg_hitbox_reach_scale  = 2.50f; /* 2.50x base Dual Blades attack hitbox reach & radius (2x prior 1.25x) */
@@ -2188,10 +2204,38 @@ static bool install_checked_hook(const char *label, uint32_t va,
 
 #include "world_db_m3_runtime.inc"
 
+/* Bypass MHGU vanilla low-sharpness (Red=0 / Orange=1) Demon Dance abort at f58
+ * (0x013BC6DC..0x013BC720 -> act 0x13 / anim 5221), aligning with MHW behavior.
+ * detour_pma_tick (0x013BC72C) restores the real uPlayer+0x13F0 BEFORE spawnHit/
+ * initPlayerHit runs so sharpness damage & bounce rules stay 100% untouched. */
+static void detour_w11_demon_flurry1(void *pl, uint32_t mode) {
+    bool armed = false;
+    if (g_cfg_enable && g_cfg_world_moveset_on && g_hook_pma_ok && wdb_active_for(pl)) {
+        uint8_t phase     = *(const volatile uint8_t *)((const uint8_t *)pl + UPL_ACT_PHASE);
+        uint8_t mot_flags = *(const volatile uint8_t *)((const uint8_t *)pl + 0x04B6u);
+        int32_t sharp     = *(const volatile int32_t *)((const uint8_t *)pl + UPL_SHARPNESS_LEVEL);
+        if (phase == 1u && (mot_flags & 0x04u) == 0u && sharp <= 1 && get_anim_frame(pl) >= 46.0f) {
+            g_flurry_sharp_guard.pl          = pl;
+            g_flurry_sharp_guard.saved_level = sharp;
+            g_flurry_sharp_guard.active      = true;
+            *(volatile int32_t *)((uint8_t *)pl + UPL_SHARPNESS_LEVEL) = 2;
+            armed = true;
+        }
+    }
+    g_orig_w11_demon_flurry1(pl, mode);
+    if (armed && g_flurry_sharp_guard.active) {
+        *(volatile int32_t *)((uint8_t *)pl + UPL_SHARPNESS_LEVEL) = g_flurry_sharp_guard.saved_level;
+        g_flurry_sharp_guard.active = false;
+        g_flurry_sharp_guard.pl     = NULL;
+    }
+}
+
 /* Only the current, generation-matched actor can be safely dereferenced.
  * On despawn, discard references without touching the old player or models. */
 static void wdb_leave_style(void *pl) {
     wdb_claw_leave(pl);
+    g_flurry_sharp_guard.active = false;
+    g_flurry_sharp_guard.pl     = NULL;
     g_active_hunter = (MhguHunterRef){0};
     g_active_base_style = 0u;
     /* Keep the exported ABI header. Avoid a freestanding __aeabi_memclr import. */
@@ -2391,6 +2435,11 @@ FORGE_EXPORT void forge_onInit(void) {
         "w11_updateDemon", VA_W11_UPDATE_DEMON,
         OP0_W11_UPDATE_DEMON, OP1_W11_UPDATE_DEMON,
         (void *)detour_w11_update_demon, (void **)&g_orig_w11_update_demon);
+
+    g_hook_flurry1_ok = install_checked_hook(
+        "w11_demonFlurry1", VA_W11_DEMON_FLURRY_1,
+        OP0_W11_DEMON_FLURRY_1, OP1_W11_DEMON_FLURRY_1,
+        (void *)detour_w11_demon_flurry1, (void **)&g_orig_w11_demon_flurry1);
 
     wdb_m3_init();
 
@@ -2597,7 +2646,7 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
     igCheckbox("鬼人/强化按 A 直接派生小陀螺突进连斩 (0x3B/0x3C)", &g_cfg_world_rush_cancel);
     igSliderInt("派生取消窗口微调 (0=原版LMT帧, 负值更早)", &g_cfg_cancel_frame_offset, -10, 10, "%+d LMT帧", 0);
 
-    igSliderFloat("鬼人滑步距离倍率 (1.50x=回避距离UP)", &g_cfg_dash_dist_scale, 1.00f, 3.00f, "%.2fx", 0);
+    igSliderFloat("鬼人滑步距离倍率 (默认1.15x / 1.50x=回避距离UP)", &g_cfg_dash_dist_scale, 1.00f, 3.00f, "%.2fx", 0);
     igCheckbox("世界原版滑步后摇节奏 (18f出刀/22f连滑/25f自由跑)", &g_cfg_dash_recovery_half);
     igSliderFloat("全招式攻速整体倍率 (1.00x=世界视频基准)", &g_cfg_motion_speed_mult, 0.80f, 1.30f, "%.2fx", 0);
     igSliderFloat("双刀基础攻击距离倍率 (2.50x=全招式翻倍)", &g_cfg_hitbox_reach_scale, 1.00f, 6.00f, "%.2fx", 0);
@@ -2688,12 +2737,13 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
            (double)g_dbg_cur_speed);
 
     igSeparator();
-    igText("Hooks: Evade=%s Dash=%s Exec=%s Disp=%s Demon=%s | API: Act=%s Yaw=%s R=%s Prm=%s",
+    igText("Hooks: Evade=%s Dash=%s Exec=%s Disp=%s Demon=%s Flurry=%s | API: Act=%s Yaw=%s R=%s Prm=%s",
            g_hook_evade_ok    ? "OK" : "FAIL",
            g_hook_dash_ok     ? "OK" : "FAIL",
            g_hook_exec_ok     ? "OK" : "FAIL",
            g_hook_dispatch_ok ? "OK" : "FAIL",
            g_hook_demon_ok    ? "OK" : "FAIL",
+           g_hook_flurry1_ok  ? "OK" : "FAIL",
            g_fn_action_ok     ? "OK" : "FAIL",
            g_fn_yaw_ok        ? "OK" : "FAIL",
            g_fn_rmask_ok      ? "OK" : "DEF",
