@@ -30,7 +30,7 @@ DEFAULT_OUT_H = Path(r"d:\Games\mhgu_mod_dev\world_db_m1\src\world_db_mhw_data.h
 
 # Exact 66 MHW slots exported to world_db_mot.arc (must stay synced with retarget_mhw_w02_lmt.py)
 ACTIVE_MHW_SLOTS: List[int] = [
-    29, 20, 21, 22, 121, 118, 111, 301, 18, 23, 123, 114, 129,
+    29, 20, 21, 22, 121, 118, 111, 8, 18, 23, 123, 114, 129,
     101, 102, 103, 104, 106, 107, 108, 109, 110, 119, 120, 122, 124,
     125, 126, 127, 128, 130, 139, 145, 146, 147, 148,
     332, 333,

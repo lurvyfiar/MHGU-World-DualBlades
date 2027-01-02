@@ -834,14 +834,30 @@ static bool wdb_claw_command(void *pl, uint16_t grp, uint16_t act) {
             claw_recover(pl);
             return false;
         }
-        /* MHW[329] whiff recovery cancel (exact PlMotionInput: mFlag=768 @ 70f, free-move 769 @ 140f). */
+        /* MHW[329] whiff recovery cancel (exact PlMotionInput: mFlag=768 @ 70f, free-move 769 @ 140f).
+         * Never call claw_reset()+return false while still on carrier 0x16/0x17: always dispatch
+         * the target action (or COMMON_IDLE) explicitly before releasing g_claw. */
         if (g_claw.phase == CLAW_SHOT && wdb_get_active_custom_slot(pl) == WDB_MOT_CLAW_UPPERCUT) {
             float f = get_anim_frame(pl);
             uint16_t trig = CLAW_U16(pl,UPL_PAD_TRIG);
-            uint16_t cancel_mask = UPL_BTN_B | UPL_BTN_X | UPL_BTN_A | get_weapon_r_mask();
-            if ((f >= 70.0f && (trig & cancel_mask)) || f >= 140.0f) {
-                claw_reset(pl);
-                return false;
+            uint16_t demon_mask = (g_cfg_control_scheme == 1) ? UPL_BTN_ZR : get_weapon_r_mask();
+            if (f >= 70.0f) {
+                uint8_t cancel = 0;
+                if ((trig & (UPL_BTN_A|UPL_BTN_X)) == (UPL_BTN_A|UPL_BTN_X)) cancel = 16;
+                else if ((trig & (UPL_BTN_A|UPL_BTN_X)) == UPL_BTN_A)        cancel = 13;
+                else if ((trig & (UPL_BTN_A|UPL_BTN_X)) == UPL_BTN_X)        cancel = 34;
+                else if (trig & UPL_BTN_B)                                   cancel = 35;
+                else if (trig & demon_mask)                                  cancel = 53;
+                if (cancel) {
+                    claw_reset(pl);
+                    if (wdb_mhw_dispatch_fsm_node(pl,cancel,grp,act,true,false)) return true;
+                    dispatch_world_action(pl,W11_GRP_COMMON,W11_ACT_COMMON_IDLE,0,0);
+                    return true;
+                }
+            }
+            if (f >= 140.0f) {
+                claw_recover(pl);
+                return true;
             }
         }
         /* While clinging on monster (CLAW_CLING), capture X press (both Switch X=0x0020
@@ -853,15 +869,19 @@ static bool wdb_claw_command(void *pl, uint16_t grp, uint16_t act) {
             clear_cmd_latch(pl);
             return true;
         }
-        /* MHW[344] landing recovery cancel (exact PlMotionInput: buffer @ 7f, action/dodge @ 27f, free-move @ 35f). */
+        /* MHW[344] landing recovery cancel (exact PlMotionInput: buffer @ 7f, action/dodge @ 27f, free-move @ 35f).
+         * Never call claw_reset()+return false while still on carrier 0x16: vanilla 0x16 may reject
+         * the cancel, leaving the player stranded in 0x16 with g_claw.phase==0 (stall + donor 101 2-hit leak). */
         if (g_claw.phase == CLAW_LAND && wdb_get_active_custom_slot(pl) == WDB_MOT_CLAW_STICK_LAND) {
             float f = get_anim_frame(pl);
             uint16_t trig = CLAW_U16(pl,UPL_PAD_TRIG);
-            if (f >= 7.0f && (trig & (UPL_BTN_A|UPL_BTN_X)) == UPL_BTN_A) g_claw.cancel = 13;
-            if (f >= 7.0f && (trig & (UPL_BTN_A|UPL_BTN_X)) == UPL_BTN_X) g_claw.cancel = 34;
-            if (f >= 27.0f && (trig & (UPL_BTN_B | get_weapon_r_mask()))) {
-                claw_reset(pl);
-                return false;
+            uint16_t demon_mask = (g_cfg_control_scheme == 1) ? UPL_BTN_ZR : get_weapon_r_mask();
+            if (f >= 7.0f) {
+                if ((trig & (UPL_BTN_A|UPL_BTN_X)) == (UPL_BTN_A|UPL_BTN_X)) g_claw.cancel = 16;
+                else if ((trig & (UPL_BTN_A|UPL_BTN_X)) == UPL_BTN_A)        g_claw.cancel = 13;
+                else if ((trig & (UPL_BTN_A|UPL_BTN_X)) == UPL_BTN_X)        g_claw.cancel = 34;
+                else if (trig & UPL_BTN_B)                                   g_claw.cancel = 35;
+                else if (trig & demon_mask)                                  g_claw.cancel = 53;
             }
             if (f >= 27.0f && g_claw.cancel) {
                 uint8_t cancel = g_claw.cancel;
@@ -870,9 +890,9 @@ static bool wdb_claw_command(void *pl, uint16_t grp, uint16_t act) {
                 dispatch_world_action(pl,W11_GRP_COMMON,W11_ACT_COMMON_IDLE,0,0);
                 return true;
             }
-            if (f >= 35.0f && (trig & (UPL_BTN_A|UPL_BTN_X|UPL_BTN_B))) {
-                claw_reset(pl);
-                return false;
+            if (f >= 35.0f && CLAW_U16(pl,UPL_STICK_MAG) >= 0x32u) {
+                claw_recover(pl);
+                return true;
             }
         }
         clear_cmd_latch(pl);

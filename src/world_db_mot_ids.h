@@ -137,7 +137,7 @@ typedef enum WdbMotSlot {
     WDB_MOT_DEMON_FLURRY_RUSH     =  5, /* MHW[121] 129f lp=-1 root=(-1.8,+424.0)cm */
     WDB_MOT_ARCHDEMON_FLURRY_RUSH =  6, /* MHW[118] 129f lp=-1 root=(-1.8,+407.8)cm */
     WDB_MOT_DEMON_DANCE           =  7, /* MHW[111] 269f lp=-1 root=(-5.4,+122.9)cm */
-    WDB_MOT_DEMON_IDLE_LOOP       =  8, /* MHW[301] 123f lp= 0 root=(+0.0,+0.0)cm */
+    WDB_MOT_DEMON_IDLE_LOOP       =  8, /* MHW[  8]  81f lp= 0 root=(+0.0,-0.1)cm */
     WDB_MOT_DEMON_ENTER           =  9, /* MHW[ 18]  70f lp=-1 root=(+2.6,+3.2)cm */
     WDB_MOT_DEMON_EXIT            = 10, /* MHW[ 23]  51f lp=-1 root=(-0.1,-0.8)cm */
     WDB_MOT_DEMON_FANGS           = 11, /* MHW[123]  70f lp=-1 root=(+1.4,-4.0)cm */
@@ -226,7 +226,7 @@ static const WdbMotMeta k_wdb_mot_meta[WDB_MOT_COUNT] __attribute__((unused)) = 
     { WDB_MOT_DEMON_FLURRY_RUSH, 121u, 121u, 129u, -1, -1.8f, 424.0f, 85.4f, 77.4f },
     { WDB_MOT_ARCHDEMON_FLURRY_RUSH, 118u, 121u, 129u, -1, -1.8f, 407.8f, 85.4f, 88.5f },
     { WDB_MOT_DEMON_DANCE, 111u, 111u, 269u, -1, -5.4f, 122.9f, 77.4f, 77.4f },
-    { WDB_MOT_DEMON_IDLE_LOOP, 301u, 26u, 123u, 0, 0.0f, 0.0f, 74.3f, 74.3f },
+    { WDB_MOT_DEMON_IDLE_LOOP, 8u, 26u, 81u, 0, 0.0f, -0.1f, 77.4f, 77.4f },
     { WDB_MOT_DEMON_ENTER, 18u, 18u, 70u, -1, 2.6f, 3.2f, 89.2f, 77.4f },
     { WDB_MOT_DEMON_EXIT, 23u, 19u, 51u, -1, -0.1f, -0.8f, 90.5f, 89.4f },
     { WDB_MOT_DEMON_FANGS, 123u, 118u, 70u, -1, 1.4f, -4.0f, 77.3f, 77.4f },
@@ -303,7 +303,7 @@ static inline uint8_t wdb_slot_from_mhw(uint16_t mhw_slot) {
         case 121u: return (uint8_t)WDB_MOT_DEMON_FLURRY_RUSH;
         case 118u: return (uint8_t)WDB_MOT_ARCHDEMON_FLURRY_RUSH;
         case 111u: return (uint8_t)WDB_MOT_DEMON_DANCE;
-        case 301u: return (uint8_t)WDB_MOT_DEMON_IDLE_LOOP;
+        case 8u: return (uint8_t)WDB_MOT_DEMON_IDLE_LOOP;
         case 18u: return (uint8_t)WDB_MOT_DEMON_ENTER;
         case 23u: return (uint8_t)WDB_MOT_DEMON_EXIT;
         case 123u: return (uint8_t)WDB_MOT_DEMON_FANGS;

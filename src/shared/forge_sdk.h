@@ -86,6 +86,14 @@ extern bool forge_fs_getFileSize(uint32_t handle, int64_t *outSize);
 extern bool forge_fs_readFile(uint32_t handle, int64_t offset, void *buffer, size_t size);
 extern void forge_fs_closeFile(uint32_t handle);
 
+/* SaveData mount/unmount & libc file I/O (weak for cross-version Forge compatibility) */
+extern bool   forge_fs_mountSaveData(void) __attribute__((weak));
+extern void   forge_fs_unmountSaveData(void) __attribute__((weak));
+extern void  *fopen(const char *path, const char *mode) __attribute__((weak));
+extern size_t fread(void *ptr, size_t size, size_t count, void *stream) __attribute__((weak));
+extern size_t fwrite(const void *ptr, size_t size, size_t count, void *stream) __attribute__((weak));
+extern int    fclose(void *stream) __attribute__((weak));
+
 /* Recomp-only extras: MUST be declared weak and checked before calling (per modmaker-guidance.md) */
 extern bool forge_input_getMouse(float *x, float *y, uint32_t *buttons) __attribute__((weak));
 extern void forge_input_setMouseFree(bool free_mouse) __attribute__((weak));

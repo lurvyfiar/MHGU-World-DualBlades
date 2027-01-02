@@ -679,6 +679,7 @@ static uint32_t wdb_resolve_retargeted_slot(void *pl, uint32_t dec_motion, bool 
         return demon ? (uint32_t)WDB_MOT_DEMON_RUN_LOOP : (uint32_t)WDB_MOT_NORMAL_WALK;
     case 5012u: return (uint32_t)WDB_MOT_DODGE_LEFT;   /* w11[12] 49f */
     case 5013u: return (uint32_t)WDB_MOT_DODGE_RIGHT;  /* w11[13] 49f */
+    case 5005u: /* w11[5]: Demon Idle under Wolf's Maw (verified in log.txt: wolf_lv=2) */
     case W11_DEC_MOT_DEMON_IDLE: /* w11[26] 31f lp=0 */
         return demon ? (uint32_t)WDB_MOT_DEMON_IDLE_LOOP : 0u;
     case 5024u: return (uint32_t)WDB_MOT_DEMON_ENTER_AIR; /* w11[24] 47f */
@@ -787,20 +788,41 @@ static uint32_t wdb_get_active_custom_slot(const void *pl) {
     return (slot < (uint32_t)WDB_MOT_COUNT) ? slot : 0u;
 }
 
+static uint32_t g_dbg_last_fb_mot = 0xFFFFFFFFu;
+static uint16_t g_dbg_last_fb_grp = 0xFFFFu;
+static uint16_t g_dbg_last_fb_act = 0xFFFFu;
+
 static uint32_t detour_map_motion_id(void *pl, uint32_t dec_motion) {
-    if (g_cfg_enable && g_cfg_m3_mot_on &&
-        dec_motion >= 5000u && dec_motion < 5256u &&
-        wdb_active_for(pl)) {
+    if (g_cfg_enable && g_cfg_m3_mot_on && wdb_active_for(pl)) {
+        if (dec_motion >= 5000u && dec_motion < 5256u) {
 #ifdef WDB_TEST_PROBE
-        uint32_t pending = g_mhw_rt.pending_mhw_slot;
+            uint32_t pending = g_mhw_rt.pending_mhw_slot;
 #endif
-        uint32_t slot = wdb_pick_retargeted_slot(pl, dec_motion);
+            uint32_t slot = wdb_pick_retargeted_slot(pl, dec_motion);
 #ifdef WDB_TEST_PROBE
-        TEST_ROW('T',TEST_STATE(pl),test_bound(pl),dec_motion,pending,slot? wdb_mhw_from_slot((uint8_t)slot):0);
+            TEST_ROW('T',TEST_STATE(pl),test_bound(pl),dec_motion,pending,slot? wdb_mhw_from_slot((uint8_t)slot):0);
 #endif
-        if (slot != 0u && wdb_mot_ensure_bank(pl) && g_fn_rmot_has_slot(g_mot_lmt_res, slot)) {
-            g_mot_remap_count++;
-            return (uint32_t)wdb_make_motion_id(g_mot_bound_bank, slot);
+            if (slot != 0u && wdb_mot_ensure_bank(pl) && g_fn_rmot_has_slot(g_mot_lmt_res, slot)) {
+                g_mot_remap_count++;
+                return (uint32_t)wdb_make_motion_id(g_mot_bound_bank, slot);
+            }
+        }
+        if (g_cfg_log_transitions && is_demon_mode(pl)) {
+            float wolf_t = *(const volatile float *)((const uint8_t *)pl + 0x3358u);
+            uint32_t wolf_lv = *(const volatile uint32_t *)((const uint8_t *)pl + 0x336Cu);
+            if ((dec_motion >= 5000u && dec_motion < 5256u) || wolf_t > 0.01f) {
+                uint16_t cur_grp = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_ACTION_GROUP);
+                uint16_t cur_act = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_ACTION_ID);
+                if (dec_motion != g_dbg_last_fb_mot || cur_grp != g_dbg_last_fb_grp || cur_act != g_dbg_last_fb_act) {
+                    g_dbg_last_fb_mot = dec_motion;
+                    g_dbg_last_fb_grp = cur_grp;
+                    g_dbg_last_fb_act = cur_act;
+                    forge_log(FORGE_LOG_INFO,
+                              "[world_db_m3] demon fallback dec_motion=%u grp=%u act=0x%03X wolf_t=%.1f wolf_lv=%u",
+                              (unsigned)dec_motion, (unsigned)cur_grp, (unsigned)cur_act,
+                              (double)wolf_t, (unsigned)wolf_lv);
+                }
+            }
         }
     }
     return g_orig_map_mot(pl, dec_motion);
@@ -833,6 +855,7 @@ typedef struct WdbWeaponBackup {
     uint8_t  active;
     uint32_t object;
     uint32_t owner;
+    uint32_t pos_u32[3];
     uint32_t quat_u32[4];
     uint32_t cache_u32;
 } WdbWeaponBackup;
@@ -1069,12 +1092,16 @@ static uint32_t detour_init_player_hit(void *pl, void *owner, void *src_actor, u
     return ret;
 }
 
-/* Hook: Restore native weapon quat before 0x3078B8, then apply exact MHW bone 30/47 grip delta */
+/* Hook: Restore native weapon pos/quat before 0x3078B8, then apply exact MHW bone 30/47 grip delta + pivot compensation */
 static uint32_t detour_weapon_placement_sub(void *weapon, uint32_t owner, uint32_t role, uint32_t flags) {
     uint32_t ix = (role == 17u) ? 1u : 0u;
     if ((role == 16u || role == 17u) && g_wep_backup[ix].active &&
         g_wep_backup[ix].object == (uint32_t)(uintptr_t)weapon &&
         g_wep_backup[ix].owner == owner && wdb_active_for((void *)(uintptr_t)owner)) {
+        volatile uint32_t *p_dst = (volatile uint32_t *)((uint8_t *)weapon + 0x40u);
+        p_dst[0] = g_wep_backup[ix].pos_u32[0];
+        p_dst[1] = g_wep_backup[ix].pos_u32[1];
+        p_dst[2] = g_wep_backup[ix].pos_u32[2];
         volatile uint32_t *q_dst = (volatile uint32_t *)((uint8_t *)weapon + 0x50u);
         q_dst[0] = g_wep_backup[ix].quat_u32[0];
         q_dst[1] = g_wep_backup[ix].quat_u32[1];
@@ -1115,9 +1142,13 @@ static uint32_t detour_weapon_placement_sub(void *weapon, uint32_t owner, uint32
         return ret;
     }
 
+    volatile uint32_t *p_u32 = (volatile uint32_t *)((uint8_t *)weapon + 0x40u);
     volatile uint32_t *q_u32 = (volatile uint32_t *)((uint8_t *)weapon + 0x50u);
     g_wep_backup[ix].object      = (uint32_t)(uintptr_t)weapon;
     g_wep_backup[ix].owner       = owner;
+    g_wep_backup[ix].pos_u32[0]  = p_u32[0];
+    g_wep_backup[ix].pos_u32[1]  = p_u32[1];
+    g_wep_backup[ix].pos_u32[2]  = p_u32[2];
     g_wep_backup[ix].quat_u32[0] = q_u32[0];
     g_wep_backup[ix].quat_u32[1] = q_u32[1];
     g_wep_backup[ix].quat_u32[2] = q_u32[2];
@@ -1133,6 +1164,19 @@ static uint32_t detour_weapon_placement_sub(void *weapon, uint32_t owner, uint32
 
     float q_new[4];
     wdb_q_mul_norm(q_delta, q_base, q_new);
+
+    /* Pivot compensation around palm grip center (0, 0, +7.0 cm in hand-local space).
+     * MHW normal grip is Z=-6.0 cm, reverse grip (180 deg around X) is Z=+8.0 cm (delta=+14.0 cm = 2*7.0).
+     * dp = p_grip - R(q_delta) * p_grip: exact 0 in normal grip, +14.0 cm in reverse grip, smooth on flip. */
+    const float z_grip = 7.0f;
+    float qx = q_delta[0], qy = q_delta[1], qz = q_delta[2], qw = q_delta[3];
+    float rz_x = 2.0f * (qx * qz + qw * qy);
+    float rz_y = 2.0f * (qy * qz - qw * qx);
+    float rz_z = 1.0f - 2.0f * (qx * qx + qy * qy);
+    volatile float *p_f = (volatile float *)((uint8_t *)weapon + 0x40u);
+    p_f[0] += -z_grip * rz_x;
+    p_f[1] += -z_grip * rz_y;
+    p_f[2] += z_grip * (1.0f - rz_z);
 
     volatile float *q_f = (volatile float *)((uint8_t *)weapon + 0x50u);
     q_f[0] = q_new[0];
@@ -1157,6 +1201,9 @@ static uint32_t detour_pma_tick(void *pl, uint32_t notify_mask) {
         wdb_active_for(pl)) {
         uint32_t slot = wdb_get_active_custom_slot(pl);
         if (wdb_claw_owns_pma(pl,slot)) return 0;
+        /* All 6 clutch-claw custom clips (MHW 329..331, 342..344) either own their hits via
+         * claw_spawn() or have zero hits; never fall through to g_orig_pma_tick and leak donor 101/107/121 hits. */
+        if (slot >= WDB_MOT_CLAW_UPPERCUT && slot <= WDB_MOT_CLAW_STICK_LAND) return 0;
         /* Aerial hit windows are owned by dispatch, including the zero-hit
          * MHW 152 loop. Never replay the W11 121 donor or the ground PMA. */
         if (g_air.phase >= AIR_SPIN && slot >= WDB_MOT_AIR_SPIN && slot <= WDB_MOT_AIR_SPIN_FINISH &&

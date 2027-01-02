@@ -191,14 +191,27 @@ static uint32_t detour_update_floor(void *pl, uint32_t b, uint32_t c, uint32_t d
                     float rz = 1.0f, rx = 1.0f;
                     wdb_mhw_eval_trans(clip, anim_f, &rz, &rx);
                     if (is_demon_dash) {
-                        /* Scale MHW Demon Dash root-motion directly by g_cfg_dash_dist_scale:
-                         * 1.00x = raw MHW base (Z=2.0 / X=1.6 / B=2.2),
-                         * 1.15x (default) = 1.33x subtle boost,
-                         * 1.50x = 2.10x boost -> MHGU Evade Extender distance,
-                         * up to 3.00x slider for user tuning. */
-                        float dash_boost = 1.0f + (clampf(g_cfg_dash_dist_scale, 1.0f, 3.0f) - 1.0f) * 2.2f;
-                        rz *= dash_boost;
-                        rx *= dash_boost;
+                        /* Calibrate raw MHW[20/21/22/39] LMT root motion to exact vanilla MHGU w11[20/21/22]:
+                         *   w11[20] fwd   = +259.6 cm vs MHW[20] +215.41 cm -> 1.20514x
+                         *   w11[21] left  = +233.3 cm vs MHW[21] +200.18 cm -> 1.16545x
+                         *   w11[22] right = -233.2 cm vs MHW[22] -197.32 cm -> 1.18184x
+                         *   MHW[39] back  = -215.64 cm matched to 259.6 cm  -> 1.20386x
+                         * At slider 1.00x this matches vanilla MHGU Demon Dash; native Evade Extender
+                         * stays untouched in detour_w11_demon_dash and scales cleanly on top. */
+                        float base_z = 1.0f;
+                        float base_x = 1.0f;
+                        if (mhw == 20u) {
+                            base_z = 1.20514f;
+                        } else if (mhw == 21u) {
+                            base_x = 1.16545f;
+                        } else if (mhw == 22u) {
+                            base_x = 1.18184f;
+                        } else if (mhw == 39u) {
+                            base_z = 1.20386f;
+                        }
+                        float slider = clampf(g_cfg_dash_dist_scale, 1.0f, 3.0f);
+                        rz = base_z * slider;
+                        rx = base_x * slider;
                     }
                     /* Only adjust when clip specifies non-1.0 translation scaling */
                     if (rz < 0.99f || rz > 1.01f || rx < 0.99f || rx > 1.01f) {

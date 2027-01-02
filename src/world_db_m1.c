@@ -536,9 +536,9 @@ static uint16_t    g_last_mod_grp      = 0xFFFFu;
 static uint16_t    g_last_mod_act      = 0xFFFFu;
 static uint32_t    g_last_mod_seq      = 0u;
 static float       g_hud_stamina_max   = 1500.0f;
-static uint32_t    g_dash_ext_count    = 0;
-static float       g_dbg_dash_v0       = 0.0f;
-static float       g_dbg_dash_acc      = 0.0f;
+static uint32_t    g_dash_ext_count     = 0;
+static float       g_dbg_dash_v0        = 0.0f;
+static float       g_dbg_dash_acc       = 0.0f;
 
 /* Rolling Action Transition History */
 #define HIST_CAP 8
@@ -1228,21 +1228,34 @@ static void detour_set_evade_invincible(void *player, uint32_t evade_type) {
     }
 }
 
-/* Hook 1b: Demon Dash kinematics — restore MHGU native Evade Extender level velocity impulse
- * for all Demon/Archdemon dash directions (stacks cleanly with armor Evade Extender and slider). */
+/* Hook 1b: Demon Dash kinematics — when M3 MHW motions are active, detect and clear
+ * native MHGU Evade Extender velocity (whose X-axis sign opposes MHW[21/22] root motion
+ * and whose Z-axis would double-stack in detour_update_floor) so detour_update_floor can
+ * apply one unified, direction-correct scale. In legacy non-M3 mode, preserve velocity boost. */
 static void detour_w11_demon_dash(void *player, uint32_t dir, uint32_t mode) {
-    bool active = false;
-    uint8_t pre_phase = 0;
-    if (g_cfg_enable && !g_cfg_m3_mot_on && g_cfg_dash_dist_scale > 1.001f && wdb_active_for(player)) {
-        active = true;
+    bool track = (g_cfg_enable && wdb_active_for(player));
+    uint8_t pre_phase = 0u;
+    if (track) {
         pre_phase = *(const volatile uint8_t *)((const uint8_t *)player + UPL_ACT_PHASE);
     }
 
     g_orig_w11_demon_dash(player, dir, mode);
 
-    if (active && pre_phase == 0u && wdb_active_for(player) &&
-        *(const volatile uint8_t *)((const uint8_t *)player + UPL_ACT_PHASE) == 1u &&
-        dir <= 6u) {
+    if (!track || pre_phase != 0u || !wdb_active_for(player) ||
+        *(const volatile uint8_t *)((const uint8_t *)player + UPL_ACT_PHASE) != 1u ||
+        dir > 6u) {
+        return;
+    }
+
+    if (g_cfg_m3_mot_on) {
+        /* Keep native MHGU Evade Extender velocity/acceleration completely untouched:
+         * w11[20/21/22] and MHW[20/21/22] share identical root-motion axis signs
+         * (fwd +Z, left +X, right -X), and zeroing vel/acc freezes w11_demonDash.
+         * Base 1.0x vanilla calibration and user slider scaling happen in detour_update_floor. */
+        return;
+    }
+
+    if (g_cfg_dash_dist_scale > 1.001f) {
         /* At default 1.50x slider, extra = 1.00 -> exact 1.0x MHGU native Evade Extender boost */
         float extra = (clampf(g_cfg_dash_dist_scale, 1.0f, 2.0f) - 1.0f) * 2.0f;
         float v0_ee  = call_get_param_f32(player, 0x23u);
@@ -2367,6 +2380,281 @@ static void probe_compare_snapshot(void *player) {
 }
 
 /* ============================================================================
+ * Persistent Forge Menu Config (savedata:/world_db_cfg.bin)
+ * ============================================================================ */
+#define WDB_CFG_MAGIC   0x47464357u /* "WCFG" */
+#define WDB_CFG_VERSION 1u
+#define WDB_CFG_PATH    "savedata:/world_db_cfg.bin"
+
+typedef struct WdbSavedConfig {
+    uint32_t magic;
+    uint32_t version;
+    uint8_t  enable;
+    uint8_t  show_hud;
+    uint8_t  dash_iframe_on;
+    uint8_t  dash_recovery_half;
+    uint8_t  world_mv_on;
+    uint8_t  toggle_zero_stam;
+    uint8_t  demon_economy_on;
+    uint8_t  world_moveset_on;
+    uint8_t  quick_demon_toggle;
+    uint8_t  world_dash_cancel;
+    uint8_t  world_rush_cancel;
+    uint8_t  world_turning_on;
+    uint8_t  log_transitions;
+    uint8_t  m3_audio_on;
+    uint8_t  m3_fx_on;
+    uint8_t  tender_fx_on;
+    uint8_t  m3_mot_on;
+    uint8_t  m3_mot_attacks_on;
+    uint8_t  m3_mot_dance_on;
+    uint8_t  world_hitstop_on;
+    uint8_t  world_trans_on;
+    uint8_t  world_mbd_on;
+    uint8_t  world_shake_on;
+    uint8_t  world_camera_on;
+    int32_t  control_scheme;
+    int32_t  dash_iframes;
+    int32_t  cancel_frame_offset;
+    int32_t  turn_normal_max_deg;
+    int32_t  turn_heavy_max_deg;
+    int32_t  turn_spin_deg;
+    int32_t  dir_type;
+    float    dash_dist_scale;
+    float    dash_stamina_refund;
+    float    hitbox_reach_scale;
+    float    dance_reach_mult;
+    float    motion_speed_mult;
+    float    mv_scale;
+    float    demon_drain_scale;
+    float    arch_decay_scale;
+    float    gauge_gain_mult;
+    float    tender_fx_scale;
+} WdbSavedConfig;
+
+static bool     g_cfg_loaded        = false;
+static bool     g_cfg_unsaved       = false;
+static bool     g_cfg_save_req      = false;
+static uint8_t  g_cfg_status_code   = 0u; /* 0=default, 1=loaded, 2=saved, 3=unavailable/err */
+
+static int wdb_clamp_i32(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void wdb_cfg_reset_defaults(void) {
+    g_cfg_enable              = true;
+    g_cfg_control_scheme      = 0;
+    g_cfg_show_hud            = false;
+    g_cfg_dash_iframe_on      = true;
+    g_cfg_dash_iframes        = 10;
+    g_cfg_dash_dist_scale     = 1.15f;
+    g_cfg_dash_stamina_refund = 45.0f;
+    g_cfg_dash_recovery_half  = true;
+    g_cfg_hitbox_reach_scale  = 2.50f;
+    g_cfg_dance_reach_mult    = 1.50f;
+    g_cfg_motion_speed_mult   = 1.00f;
+    g_cfg_world_mv_on         = true;
+    g_cfg_mv_scale            = 1.50f;
+    g_cfg_toggle_zero_stam    = true;
+    g_cfg_demon_economy_on    = true;
+    g_cfg_demon_drain_scale   = 0.65f;
+    g_cfg_arch_decay_scale    = 0.50f;
+    g_cfg_gauge_gain_mult     = 1.25f;
+    g_cfg_world_moveset_on    = true;
+    g_cfg_quick_demon_toggle  = true;
+    g_cfg_world_dash_cancel   = true;
+    g_cfg_world_rush_cancel   = true;
+    g_cfg_cancel_frame_offset = 0;
+    g_cfg_world_turning_on    = true;
+    g_cfg_turn_normal_max_deg = 20;
+    g_cfg_turn_heavy_max_deg  = 45;
+    g_cfg_turn_spin_deg       = 18;
+    g_cfg_log_transitions     = false;
+    g_cfg_m3_audio_on         = true;
+    g_cfg_m3_fx_on            = true;
+    g_cfg_tender_fx_on        = true;
+    g_cfg_tender_fx_scale     = 1.00f;
+    g_cfg_m3_mot_on           = true;
+    g_cfg_m3_mot_attacks_on   = true;
+    g_cfg_m3_mot_dance_on     = true;
+    g_cfg_dir_type            = 0;
+    g_cfg_world_hitstop_on    = true;
+    g_cfg_world_trans_on      = true;
+    g_cfg_world_mbd_on        = true;
+    g_cfg_world_shake_on      = true;
+    g_cfg_world_camera_on     = true;
+}
+
+static void wdb_cfg_pack(WdbSavedConfig *dst) {
+    __builtin_memset_inline(dst, 0, sizeof(*dst));
+    dst->magic               = WDB_CFG_MAGIC;
+    dst->version             = WDB_CFG_VERSION;
+    dst->enable              = g_cfg_enable ? 1u : 0u;
+    dst->show_hud            = g_cfg_show_hud ? 1u : 0u;
+    dst->dash_iframe_on      = g_cfg_dash_iframe_on ? 1u : 0u;
+    dst->dash_recovery_half  = g_cfg_dash_recovery_half ? 1u : 0u;
+    dst->world_mv_on         = g_cfg_world_mv_on ? 1u : 0u;
+    dst->toggle_zero_stam    = g_cfg_toggle_zero_stam ? 1u : 0u;
+    dst->demon_economy_on    = g_cfg_demon_economy_on ? 1u : 0u;
+    dst->world_moveset_on    = g_cfg_world_moveset_on ? 1u : 0u;
+    dst->quick_demon_toggle  = g_cfg_quick_demon_toggle ? 1u : 0u;
+    dst->world_dash_cancel   = g_cfg_world_dash_cancel ? 1u : 0u;
+    dst->world_rush_cancel   = g_cfg_world_rush_cancel ? 1u : 0u;
+    dst->world_turning_on    = g_cfg_world_turning_on ? 1u : 0u;
+    dst->log_transitions     = g_cfg_log_transitions ? 1u : 0u;
+    dst->m3_audio_on         = g_cfg_m3_audio_on ? 1u : 0u;
+    dst->m3_fx_on            = g_cfg_m3_fx_on ? 1u : 0u;
+    dst->tender_fx_on        = g_cfg_tender_fx_on ? 1u : 0u;
+    dst->m3_mot_on           = g_cfg_m3_mot_on ? 1u : 0u;
+    dst->m3_mot_attacks_on   = g_cfg_m3_mot_attacks_on ? 1u : 0u;
+    dst->m3_mot_dance_on     = g_cfg_m3_mot_dance_on ? 1u : 0u;
+    dst->world_hitstop_on    = g_cfg_world_hitstop_on ? 1u : 0u;
+    dst->world_trans_on      = g_cfg_world_trans_on ? 1u : 0u;
+    dst->world_mbd_on        = g_cfg_world_mbd_on ? 1u : 0u;
+    dst->world_shake_on      = g_cfg_world_shake_on ? 1u : 0u;
+    dst->world_camera_on     = g_cfg_world_camera_on ? 1u : 0u;
+    dst->control_scheme      = g_cfg_control_scheme;
+    dst->dash_iframes        = g_cfg_dash_iframes;
+    dst->cancel_frame_offset = g_cfg_cancel_frame_offset;
+    dst->turn_normal_max_deg = g_cfg_turn_normal_max_deg;
+    dst->turn_heavy_max_deg  = g_cfg_turn_heavy_max_deg;
+    dst->turn_spin_deg       = g_cfg_turn_spin_deg;
+    dst->dir_type            = g_cfg_dir_type;
+    dst->dash_dist_scale     = g_cfg_dash_dist_scale;
+    dst->dash_stamina_refund = g_cfg_dash_stamina_refund;
+    dst->hitbox_reach_scale  = g_cfg_hitbox_reach_scale;
+    dst->dance_reach_mult    = g_cfg_dance_reach_mult;
+    dst->motion_speed_mult   = g_cfg_motion_speed_mult;
+    dst->mv_scale            = g_cfg_mv_scale;
+    dst->demon_drain_scale   = g_cfg_demon_drain_scale;
+    dst->arch_decay_scale    = g_cfg_arch_decay_scale;
+    dst->gauge_gain_mult     = g_cfg_gauge_gain_mult;
+    dst->tender_fx_scale     = g_cfg_tender_fx_scale;
+}
+
+static void wdb_cfg_apply(const WdbSavedConfig *src) {
+    g_cfg_enable              = (src->enable != 0u);
+    g_cfg_show_hud            = (src->show_hud != 0u);
+    g_cfg_dash_iframe_on      = (src->dash_iframe_on != 0u);
+    g_cfg_dash_recovery_half  = (src->dash_recovery_half != 0u);
+    g_cfg_world_mv_on         = (src->world_mv_on != 0u);
+    g_cfg_toggle_zero_stam    = (src->toggle_zero_stam != 0u);
+    g_cfg_demon_economy_on    = (src->demon_economy_on != 0u);
+    g_cfg_world_moveset_on    = (src->world_moveset_on != 0u);
+    g_cfg_quick_demon_toggle  = (src->quick_demon_toggle != 0u);
+    g_cfg_world_dash_cancel   = (src->world_dash_cancel != 0u);
+    g_cfg_world_rush_cancel   = (src->world_rush_cancel != 0u);
+    g_cfg_world_turning_on    = (src->world_turning_on != 0u);
+    g_cfg_log_transitions     = (src->log_transitions != 0u);
+    g_cfg_m3_audio_on         = (src->m3_audio_on != 0u);
+    g_cfg_m3_fx_on            = (src->m3_fx_on != 0u);
+    g_cfg_tender_fx_on        = (src->tender_fx_on != 0u);
+    g_cfg_m3_mot_on           = (src->m3_mot_on != 0u);
+    g_cfg_m3_mot_attacks_on   = (src->m3_mot_attacks_on != 0u);
+    g_cfg_m3_mot_dance_on     = (src->m3_mot_dance_on != 0u);
+    g_cfg_world_hitstop_on    = (src->world_hitstop_on != 0u);
+    g_cfg_world_trans_on      = (src->world_trans_on != 0u);
+    g_cfg_world_mbd_on        = (src->world_mbd_on != 0u);
+    g_cfg_world_shake_on      = (src->world_shake_on != 0u);
+    g_cfg_world_camera_on     = (src->world_camera_on != 0u);
+    g_cfg_control_scheme      = wdb_clamp_i32(src->control_scheme, 0, 1);
+    g_cfg_dash_iframes        = wdb_clamp_i32(src->dash_iframes, 6, 18);
+    g_cfg_cancel_frame_offset = wdb_clamp_i32(src->cancel_frame_offset, -10, 10);
+    g_cfg_turn_normal_max_deg = wdb_clamp_i32(src->turn_normal_max_deg, 0, 45);
+    g_cfg_turn_heavy_max_deg  = wdb_clamp_i32(src->turn_heavy_max_deg, 0, 90);
+    g_cfg_turn_spin_deg       = wdb_clamp_i32(src->turn_spin_deg, 0, 45);
+    g_cfg_dir_type            = wdb_clamp_i32(src->dir_type, 0, 1);
+    g_cfg_dash_dist_scale     = clampf(src->dash_dist_scale, 1.00f, 3.00f);
+    g_cfg_dash_stamina_refund = clampf(src->dash_stamina_refund, 0.0f, 150.0f);
+    g_cfg_hitbox_reach_scale  = clampf(src->hitbox_reach_scale, 1.00f, 6.00f);
+    g_cfg_dance_reach_mult    = clampf(src->dance_reach_mult, 1.00f, 2.00f);
+    g_cfg_motion_speed_mult   = clampf(src->motion_speed_mult, 0.80f, 1.30f);
+    g_cfg_mv_scale            = clampf(src->mv_scale, 0.50f, 3.00f);
+    g_cfg_demon_drain_scale   = clampf(src->demon_drain_scale, 0.00f, 1.00f);
+    g_cfg_arch_decay_scale    = clampf(src->arch_decay_scale, 0.20f, 1.00f);
+    g_cfg_gauge_gain_mult     = clampf(src->gauge_gain_mult, 1.00f, 2.00f);
+    g_cfg_tender_fx_scale     = clampf(src->tender_fx_scale, 0.60f, 1.60f);
+}
+
+static bool wdb_cfg_io_available(void) {
+    return forge_fs_mountSaveData && forge_fs_unmountSaveData &&
+           fopen && fread && fwrite && fclose;
+}
+
+static void wdb_cfg_try_load(void) {
+    if (g_cfg_loaded) return;
+    if (!wdb_cfg_io_available()) {
+        g_cfg_loaded = true;
+        g_cfg_status_code = 3u;
+        return;
+    }
+    if (!forge_fs_mountSaveData()) {
+        return; /* Retry on a later game-thread frame once save singleton is ready */
+    }
+    g_cfg_loaded = true;
+    WdbSavedConfig cfg;
+    __builtin_memset_inline(&cfg, 0, sizeof(cfg));
+    bool ok = false;
+    void *f = fopen(WDB_CFG_PATH, "rb");
+    if (f) {
+        size_t n = fread(&cfg, 1u, sizeof(cfg), f);
+        fclose(f);
+        if (n == sizeof(cfg) && cfg.magic == WDB_CFG_MAGIC && cfg.version == WDB_CFG_VERSION) {
+            wdb_cfg_apply(&cfg);
+            ok = true;
+        }
+    }
+    forge_fs_unmountSaveData();
+    if (ok) {
+        g_cfg_status_code = 1u;
+        forge_log(FORGE_LOG_INFO, "[world_db_m2] loaded persistent config from %s", WDB_CFG_PATH);
+    }
+}
+
+static bool wdb_cfg_save_now(void) {
+    if (!wdb_cfg_io_available()) {
+        g_cfg_status_code = 3u;
+        return false;
+    }
+    if (!forge_fs_mountSaveData()) {
+        g_cfg_status_code = 3u;
+        return false;
+    }
+    WdbSavedConfig cfg;
+    wdb_cfg_pack(&cfg);
+    bool ok = false;
+    void *f = fopen(WDB_CFG_PATH, "wb");
+    if (f) {
+        size_t n = fwrite(&cfg, 1u, sizeof(cfg), f);
+        int rc = fclose(f);
+        ok = (rc == 0 && n == sizeof(cfg));
+    }
+    forge_fs_unmountSaveData();
+    g_cfg_status_code = ok ? 2u : 3u;
+    if (ok) {
+        forge_log(FORGE_LOG_INFO, "[world_db_m2] saved persistent config to %s", WDB_CFG_PATH);
+    } else {
+        forge_log(FORGE_LOG_WARN, "[world_db_m2] failed to save config to %s", WDB_CFG_PATH);
+    }
+    return ok;
+}
+
+static void wdb_cfg_tick(void) {
+    if (!sdk_on_game_thread()) return;
+    if (!g_cfg_loaded) {
+        wdb_cfg_try_load();
+    }
+    if (g_cfg_save_req) {
+        g_cfg_save_req = false;
+        if (wdb_cfg_save_now()) {
+            g_cfg_unsaved = false;
+        }
+    }
+}
+
+/* ============================================================================
  * Forge Plugin Entry Points
  * ============================================================================ */
 
@@ -2450,6 +2738,7 @@ FORGE_EXPORT void forge_onInit(void) {
 FORGE_EXPORT void forge_onUpdate(float dt) {
     (void)dt;
     g_frame_seq++;
+    wdb_cfg_tick();
 #ifdef WDB_TEST_PROBE
     if (test_used && !wdb_shared_state.style_active) test_flush();
 #endif
@@ -2631,71 +2920,91 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
                       (unsigned)g_sdk_reg_err);
     }
 
-    igCheckbox("启用世界风格双剑战斗机制", &g_cfg_enable);
-    igCheckbox("显示左下角鬼人/耐力/无敌帧 HUD", &g_cfg_show_hud);
+    bool cfg_changed = false;
+    if (igButton("保存配置", (ImVec2){0.0f, 0.0f})) {
+        g_cfg_save_req = true;
+    }
+    igSameLine(0.0f, 8.0f);
+    if (igButton("恢复默认设置", (ImVec2){0.0f, 0.0f})) {
+        wdb_cfg_reset_defaults();
+        g_cfg_unsaved = true;
+    }
+    igSameLine(0.0f, 10.0f);
+    const char *cfg_st_txt = g_cfg_save_req ? "正在保存..." :
+                             (g_cfg_unsaved ? "有未保存修改（请点击保存）" :
+                             (g_cfg_status_code == 2u ? "已保存到存档" :
+                             (g_cfg_status_code == 1u ? "已从存档加载" :
+                             (g_cfg_status_code == 3u ? "存档接口不可用" : "默认配置"))));
+    igText("配置状态: %s", cfg_st_txt);
+
+    cfg_changed |= igCheckbox("启用世界风格双剑战斗机制", &g_cfg_enable);
+    cfg_changed |= igCheckbox("显示左下角鬼人/耐力/无敌帧 HUD", &g_cfg_show_hud);
 
     const char *schemes = "GU 按键 (R 鬼人化)\0世界按键 (ZR 鬼人化)\0";
-    igCombo_Str("鬼人键位方案", &g_cfg_control_scheme, schemes, 2);
+    cfg_changed |= igCombo_Str("鬼人键位方案", &g_cfg_control_scheme, schemes, 2);
 
     igSeparator();
     igTextColored((ImVec4){1.0f, 0.55f, 0.55f, 1.0f}, "世界双刀核心战斗机制 (照搬 MHW 派生):");
-    igCheckbox("启用完整世界双刀派生树 (X/A/X+A/滑步连段)", &g_cfg_world_moveset_on);
-    igCheckbox("进出鬼人化动作耐力消耗为 0 (仅进出动作免耗耐)", &g_cfg_toggle_zero_stam);
-    igCheckbox("攻击后摇/滑步后快速开关鬼人化 (R/ZR)", &g_cfg_quick_demon_toggle);
-    igCheckbox("收招方向自适应鬼人滑步取消 (攻击后摇按 B)", &g_cfg_world_dash_cancel);
-    igCheckbox("鬼人/强化按 A 直接派生小陀螺突进连斩 (0x3B/0x3C)", &g_cfg_world_rush_cancel);
-    igSliderInt("派生取消窗口微调 (0=原版LMT帧, 负值更早)", &g_cfg_cancel_frame_offset, -10, 10, "%+d LMT帧", 0);
+    cfg_changed |= igCheckbox("启用完整世界双刀派生树 (X/A/X+A/滑步连段)", &g_cfg_world_moveset_on);
+    cfg_changed |= igCheckbox("进出鬼人化动作耐力消耗为 0 (仅进出动作免耗耐)", &g_cfg_toggle_zero_stam);
+    cfg_changed |= igCheckbox("攻击后摇/滑步后快速开关鬼人化 (R/ZR)", &g_cfg_quick_demon_toggle);
+    cfg_changed |= igCheckbox("收招方向自适应鬼人滑步取消 (攻击后摇按 B)", &g_cfg_world_dash_cancel);
+    cfg_changed |= igCheckbox("鬼人/强化按 A 直接派生小陀螺突进连斩 (0x3B/0x3C)", &g_cfg_world_rush_cancel);
+    cfg_changed |= igSliderInt("派生取消窗口微调 (0=原版LMT帧, 负值更早)", &g_cfg_cancel_frame_offset, -10, 10, "%+d LMT帧", 0);
 
-    igSliderFloat("鬼人滑步距离倍率 (默认1.15x / 1.50x=回避距离UP)", &g_cfg_dash_dist_scale, 1.00f, 3.00f, "%.2fx", 0);
-    igCheckbox("世界原版滑步后摇节奏 (18f出刀/22f连滑/25f自由跑)", &g_cfg_dash_recovery_half);
-    igSliderFloat("全招式攻速整体倍率 (1.00x=世界视频基准)", &g_cfg_motion_speed_mult, 0.80f, 1.30f, "%.2fx", 0);
-    igSliderFloat("双刀基础攻击距离倍率 (2.50x=全招式翻倍)", &g_cfg_hitbox_reach_scale, 1.00f, 6.00f, "%.2fx", 0);
-    igSliderFloat("鬼人乱舞额外距离倍率 (1.50x)", &g_cfg_dance_reach_mult, 1.00f, 2.00f, "%.2fx", 0);
-    igCheckbox("全招式动作值对齐《世界》原版基准", &g_cfg_world_mv_on);
-    igSliderFloat("全招式动作值倍率 (1.50x)", &g_cfg_mv_scale, 0.50f, 3.00f, "%.2fx", 0);
-    igCheckbox("鬼人/鬼人强化滑步无敌帧增强", &g_cfg_dash_iframe_on);
+    cfg_changed |= igSliderFloat("鬼人滑步距离倍率 (默认1.15x / 1.50x=回避距离UP)", &g_cfg_dash_dist_scale, 1.00f, 3.00f, "%.2fx", 0);
+    cfg_changed |= igCheckbox("世界原版滑步后摇节奏 (18f出刀/22f连滑/25f自由跑)", &g_cfg_dash_recovery_half);
+    cfg_changed |= igSliderFloat("全招式攻速整体倍率 (1.00x=世界视频基准)", &g_cfg_motion_speed_mult, 0.80f, 1.30f, "%.2fx", 0);
+    cfg_changed |= igSliderFloat("双刀基础攻击距离倍率 (2.50x=全招式翻倍)", &g_cfg_hitbox_reach_scale, 1.00f, 6.00f, "%.2fx", 0);
+    cfg_changed |= igSliderFloat("鬼人乱舞额外距离倍率 (1.50x)", &g_cfg_dance_reach_mult, 1.00f, 2.00f, "%.2fx", 0);
+    cfg_changed |= igCheckbox("全招式动作值对齐《世界》原版基准", &g_cfg_world_mv_on);
+    cfg_changed |= igSliderFloat("全招式动作值倍率 (1.50x)", &g_cfg_mv_scale, 0.50f, 3.00f, "%.2fx", 0);
+    cfg_changed |= igCheckbox("鬼人/鬼人强化滑步无敌帧增强", &g_cfg_dash_iframe_on);
     if (g_cfg_dash_iframe_on) {
-        igSliderInt("滑步无敌帧 (30fps)", &g_cfg_dash_iframes, 6, 18, "%d 帧", 0);
+        cfg_changed |= igSliderInt("滑步无敌帧 (30fps)", &g_cfg_dash_iframes, 6, 18, "%d 帧", 0);
     }
-    igSliderFloat("鬼人滑步耐力返还 (满耐1500/滑步耗150)", &g_cfg_dash_stamina_refund, 0.0f, 150.0f, "+%.0f", 0);
+    cfg_changed |= igSliderFloat("鬼人滑步耐力返还 (满耐1500/滑步耗150)", &g_cfg_dash_stamina_refund, 0.0f, 150.0f, "+%.0f", 0);
 
     igSeparator();
     igTextColored((ImVec4){0.55f, 0.90f, 1.0f, 1.0f}, "世界太刀同款转向机制 (除回旋斩外进行中锁死方向):");
-    igCheckbox("启用起手一次性缓出定向 (进行中锁死, 回旋斩例外)", &g_cfg_world_turning_on);
+    cfg_changed |= igCheckbox("启用起手一次性缓出定向 (进行中锁死, 回旋斩例外)", &g_cfg_world_turning_on);
     if (g_cfg_world_turning_on) {
-        igSliderInt("普通/鬼人连斩起手最大转向角 (0.08s)", &g_cfg_turn_normal_max_deg, 0, 45, "±%d°", 0);
-        igSliderInt("小陀螺(瞬锁)/乱舞起手最大转向角", &g_cfg_turn_heavy_max_deg, 0, 90, "±%d°", 0);
-        igSliderInt("左右回旋斩专属自由转向速度", &g_cfg_turn_spin_deg, 0, 45, "%d°/f", 0);
+        cfg_changed |= igSliderInt("普通/鬼人连斩起手最大转向角 (0.08s)", &g_cfg_turn_normal_max_deg, 0, 45, "±%d°", 0);
+        cfg_changed |= igSliderInt("小陀螺(瞬锁)/乱舞起手最大转向角", &g_cfg_turn_heavy_max_deg, 0, 90, "±%d°", 0);
+        cfg_changed |= igSliderInt("左右回旋斩专属自由转向速度", &g_cfg_turn_spin_deg, 0, 45, "%d°/f", 0);
     }
 
     igSeparator();
-    igCheckbox("启用世界风格鬼人持续耐力与鬼人槽续航", &g_cfg_demon_economy_on);
+    cfg_changed |= igCheckbox("启用世界风格鬼人持续耐力与鬼人槽续航", &g_cfg_demon_economy_on);
     if (g_cfg_demon_economy_on) {
-        igSliderFloat("鬼人化持续耐力消耗倍率 (0.65x=世界)", &g_cfg_demon_drain_scale, 0.00f, 1.00f, "%.2fx", 0);
-        igSliderFloat("鬼人强化槽衰减倍率", &g_cfg_arch_decay_scale, 0.20f, 1.00f, "%.2fx", 0);
-        igSliderFloat("鬼人槽命中获取倍率", &g_cfg_gauge_gain_mult, 1.00f, 2.00f, "%.2fx", 0);
+        cfg_changed |= igSliderFloat("鬼人化持续耐力消耗倍率 (0.65x=世界)", &g_cfg_demon_drain_scale, 0.00f, 1.00f, "%.2fx", 0);
+        cfg_changed |= igSliderFloat("鬼人强化槽衰减倍率", &g_cfg_arch_decay_scale, 0.20f, 1.00f, "%.2fx", 0);
+        cfg_changed |= igSliderFloat("鬼人槽命中获取倍率", &g_cfg_gauge_gain_mult, 1.00f, 2.00f, "%.2fx", 0);
     }
 
     igSeparator();
     igTextColored((ImVec4){1.0f, 0.45f, 0.45f, 1.0f}, "M3 视听质感与《世界》动作重定向:");
-    igCheckbox("启用《世界》双刀原包音效 (world_db_audio.arc)", &g_cfg_m3_audio_on);
-    igCheckbox("启用《世界》原版克制特效与微光 (world_db_fx.arc)", &g_cfg_m3_fx_on);
-    igCheckbox("启用软化部位白色爪痕标记 (3分钟/零闪烁)", &g_cfg_tender_fx_on);
+    cfg_changed |= igCheckbox("启用《世界》双刀原包音效 (world_db_audio.arc)", &g_cfg_m3_audio_on);
+    cfg_changed |= igCheckbox("启用《世界》原版克制特效与微光 (world_db_fx.arc)", &g_cfg_m3_fx_on);
+    cfg_changed |= igCheckbox("启用软化部位白色爪痕标记 (3分钟/零闪烁)", &g_cfg_tender_fx_on);
     if (g_cfg_tender_fx_on) {
-        igSliderFloat("  └ 软化爪痕大小倍率", &g_cfg_tender_fx_scale, 0.60f, 1.60f, "%.2fx", 0);
+        cfg_changed |= igSliderFloat("  └ 软化爪痕大小倍率", &g_cfg_tender_fx_scale, 0.60f, 1.60f, "%.2fx", 0);
     }
-    igCheckbox("启用《世界》双刀动作重定向 (66全量动作/3个LinkMotion/量化反手握姿)", &g_cfg_m3_mot_on);
+    cfg_changed |= igCheckbox("启用《世界》双刀动作重定向 (66全量动作/3个LinkMotion/量化反手握姿)", &g_cfg_m3_mot_on);
     if (g_cfg_m3_mot_on) {
-        igCheckbox("  └ 重定向全套《世界》战斗动作与动态分段变速曲线 (B1)", &g_cfg_m3_mot_attacks_on);
-        igCheckbox("  └ 重定向《世界》269帧鬼人乱舞 (16段原版MV=175+1.5x距离)", &g_cfg_m3_mot_dance_on);
+        cfg_changed |= igCheckbox("  └ 重定向全套《世界》战斗动作与动态分段变速曲线 (B1)", &g_cfg_m3_mot_attacks_on);
+        cfg_changed |= igCheckbox("  └ 重定向《世界》269帧鬼人乱舞 (16段原版MV=175+1.5x距离)", &g_cfg_m3_mot_dance_on);
     }
     const char *dir_types = "类型1: 镜头基准方向 (世界默认)\0类型2: 角色朝向基准\0";
-    igCombo_Str("方向派生操控类型 (B5)", &g_cfg_dir_type, dir_types, 2);
-    igCheckbox("启用《世界》原版根位移倍率 (mMotionTransRateZ/X, B2)", &g_cfg_world_trans_on);
-    igCheckbox("启用《世界》原版融合帧与起播帧 (w02_00.mbd, B2)", &g_cfg_world_mbd_on);
-    igCheckbox("启用《世界》原版精确卡肉时长 (wp02.col Hitstop, C2)", &g_cfg_world_hitstop_on);
-    igCheckbox("启用《世界》原版镜头震动 (wp02_shake.csk 35组, E3)", &g_cfg_world_shake_on);
-    igCheckbox("启用《世界》原版视角动态缩放 (wp02_setting.cms 9组, E4)", &g_cfg_world_camera_on);
+    cfg_changed |= igCombo_Str("方向派生操控类型 (B5)", &g_cfg_dir_type, dir_types, 2);
+    cfg_changed |= igCheckbox("启用《世界》原版根位移倍率 (mMotionTransRateZ/X, B2)", &g_cfg_world_trans_on);
+    cfg_changed |= igCheckbox("启用《世界》原版融合帧与起播帧 (w02_00.mbd, B2)", &g_cfg_world_mbd_on);
+    cfg_changed |= igCheckbox("启用《世界》原版精确卡肉时长 (wp02.col Hitstop, C2)", &g_cfg_world_hitstop_on);
+    cfg_changed |= igCheckbox("启用《世界》原版镜头震动 (wp02_shake.csk 35组, E3)", &g_cfg_world_shake_on);
+    cfg_changed |= igCheckbox("启用《世界》原版视角动态缩放 (wp02_setting.cms 9组, E4)", &g_cfg_world_camera_on);
+    if (cfg_changed) {
+        g_cfg_unsaved = true;
+    }
     igText("MHW数据驱动引擎: Slot=%u FSM=%u | 步进=%u Link=%u MBD=%u Floor=%u Hitstop=%u Shake=%u",
            (unsigned)g_mhw_rt.cur_mhw_slot,
            (unsigned)g_mhw_rt.cur_fsm_id,

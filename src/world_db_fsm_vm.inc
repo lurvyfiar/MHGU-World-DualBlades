@@ -328,8 +328,8 @@ static bool wdb_mhw_resolve_fsm_target(void *pl, uint8_t fsm_id, uint16_t cur_gr
             *out_grp = W11_GRP_WEAPON; *out_act = W11_ACT_DEMON_ENTER_3; *out_mhw_slot = 18u; return true;
         case 23u: /* 鬼人化解除 (23) */
             *out_grp = W11_GRP_WEAPON; *out_act = W11_ACT_DEMON_EXIT; *out_mhw_slot = 23u; return true;
-        case 53u: /* 鬼人化解除(コンボ) -> use full-body 47 (hipY=76.7..96.6); NEVER use upper-body-only 46 (hipY=0.0)! */
-            *out_grp = W11_GRP_WEAPON; *out_act = W11_ACT_DEMON_EXIT; *out_mhw_slot = 47u; return true;
+        case 53u: /* 鬼人化解除(コンボ) -> use full-body 23 (all upper+lower bones); NEVER use upper-only 46 (hipY=0) or lower-only 47 (upper bones 1..12 identity T-pose)! */
+            *out_grp = W11_GRP_WEAPON; *out_act = W11_ACT_DEMON_EXIT; *out_mhw_slot = 23u; return true;
         case 4u:  /* 鬼人化(空中) (24) */
             *out_grp = W11_GRP_WEAPON; *out_act = W11_ACT_DEMON_ENTER_3; *out_mhw_slot = 24u; return true;
         case 35u: /* 鬼人回避 (20/21/22/39) */
