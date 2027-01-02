@@ -1439,7 +1439,10 @@ static void wdb_m3_leave_style(void *pl) {
     g_pma_last_act = g_av_last_grp = g_av_last_act = 0xFFFFu;
     g_pma_last_slot = g_pma_cursor = g_pending_custom_mv = 0u;
     g_pma_last_bind_seq = 0xFFFFFFFFu;
-    g_pma_last_frame = g_floor_last_frame = -1.0f;
+    g_pma_last_frame = -1.0f;
+    g_mhw_rt.floor_last_frame = -1.0f;
+    g_mhw_rt.floor_last_bind_seq = 0xFFFFFFFFu;
+    g_mhw_rt.floor_last_cslot = 0u;
     g_av_prev_demon = false;
     g_av_sub_stage = g_audio_alt_seq = 0u;
     __builtin_memset_inline(g_fx_last_frame, 0, sizeof(g_fx_last_frame));

@@ -335,26 +335,31 @@ static const MhguStyle g_world_db_style = {
 static const char g_world_style_name[] = "世界风格双剑";
 static const char g_world_style_desc[] =
     "照搬世界双刀完整派生与360度自由转向，\r\n"
-    "进出鬼人化动作耐力消耗为0、滑步距离1.15倍。\r\n"
-    "鬼人/强化按A直接出小陀螺突进连斩，\r\n"
+    "进出鬼人化0耐力消耗、滑步对齐世界原版距离。\r\n"
+    "鬼人/强化按A出小陀螺突进，二回旋斩接ZL钩爪升龙软化，\r\n"
     "收招按B鬼人滑步取消，开放3个狩技槽。\r\n"
     "详见猎人笔记的武器操作指南。";
 
 static const char g_world_style_manual[] =
-    "世界风格双剑 基本操作（照搬世界派生）\r\n"
+    "世界风格双剑 基本操作（照搬世界/冰原派生）\r\n"
     "{R} / {ZR}\t进出鬼人化动作0耐力消耗（收招可快速开关）\r\n"
     "鬼人 {X}\t鬼人反手斩 → 二连/六连斩（末段可循环）\r\n"
-    "鬼人/强化 {A}\t鬼人突进连斩（小陀螺）→ 左右回旋斩\r\n"
+    "鬼人/强化 {A}\t鬼人突进连斩（小陀螺）→ 左右回旋斩 → 二回旋斩\r\n"
     "鬼人 {X}+{A}\t鬼人乱舞 / 鬼人强化 {X}+{A} 鬼人强化连斩\r\n"
-    "{B}\t1.15倍长距鬼人滑步（支持攻击后摇取消）\r\n"
+    "二回旋斩后 {ZL}\t冰原钩爪升龙上身挂怪（鬼人 {A}→{A}→{ZL}）\r\n"
+    "挂怪期间 {X}/{B}\t处决并软化该部位（3分钟）/ 按 {B} 主动松手\r\n"
+    "{B}\t世界原版距离鬼人滑步（全向转向/支持后摇取消）\r\n"
     "滑步后 {A}/{X}\t派生小陀螺突进 / 鬼人反手斩\r\n"
-    "{ANALOG}\t攻击起手与连段中360度自由转向\r\n"
+    "{ANALOG}\t攻击起手、连段与后/斜向滑步360度自由转向\r\n"
     "狩技槽\t独立解锁3个狩技槽并单独存档\r\n"
     "\r\n"
     "<COL FFD25AFF>世界风格双剑 特性说明</COL>\r\n"
     "・进/出鬼人化动作期间耐力消耗为0，鬼人化持续\r\n"
     "  期间按世界节奏正常消耗耐力（可在菜单微调）。\r\n"
-    "・鬼人滑步距离默认提升至1.15倍，无穿墙碰撞风险。\r\n"
+    "・鬼人滑步1.00x对齐《世界》原版无回距距离，兼容\r\n"
+    "  回避距离UP且无穿墙风险（菜单可调0.60x-3.00x）。\r\n"
+    "・鬼人二回旋斩后按ZL可派生冰原钩爪升龙，挂怪后\r\n"
+    "  按X处决软化部位（持续3分钟，触发弱点特效）。\r\n"
     "・采用独立狩猎风格存档，不覆盖原版六种风格，\r\n"
     "  可与极之形双剑共存自由切换。";
 
@@ -414,7 +419,7 @@ static bool  g_cfg_show_hud            = false;
 /* World Dash & Evade */
 static bool  g_cfg_dash_iframe_on      = true;
 static int   g_cfg_dash_iframes        = 10;    /* 30fps frames (~0.33s) */
-static float g_cfg_dash_dist_scale     = 1.15f; /* 1.15x Demon Dash distance (+15% default) */
+static float g_cfg_dash_dist_scale     = 1.00f; /* 1.00x = authentic MHW no-EE Demon Dash distance */
 static float g_cfg_dash_stamina_refund = 45.0f; /* Stamina refunded on Demon/Archdemon dash (1500 scale; dash costs 150) */
 static bool  g_cfg_dash_recovery_half  = true;  /* MHW video-aligned dash recovery (18f atk / 22f chain / 25f run) */
 static float g_cfg_hitbox_reach_scale  = 2.50f; /* 2.50x base Dual Blades attack hitbox reach & radius (2x prior 1.25x) */
@@ -1248,10 +1253,27 @@ static void detour_w11_demon_dash(void *player, uint32_t dir, uint32_t mode) {
     }
 
     if (g_cfg_m3_mot_on) {
-        /* Keep native MHGU Evade Extender velocity/acceleration completely untouched:
-         * w11[20/21/22] and MHW[20/21/22] share identical root-motion axis signs
-         * (fwd +Z, left +X, right -X), and zeroing vel/acc freezes w11_demonDash.
-         * Base 1.0x vanilla calibration and user slider scaling happen in detour_update_floor. */
+        /* Prevent double-stacking native MHGU Evade Extender vel/acc in detour_update_floor:
+         * detour_update_floor multiplies (LMT_root + EE_vel) by MHW base (2.0x Z / 1.6x X) * slider.
+         * Pre-dividing non-zero native EE vel/acc by mhw_base yields (mhw_base * LMT_root + 1.0x * EE_vel) * slider,
+         * keeping native EE active and deceleration timing intact without doubling its boost. */
+        volatile float *p_vel = NULL;
+        volatile float *p_acc = NULL;
+        float mhw_base = 1.0f;
+        if (dir == 0u || dir == 3u || dir == 4u) {
+            p_vel = (volatile float *)((uint8_t *)player + UPL_DASH_VEL_Z);
+            p_acc = (volatile float *)((uint8_t *)player + UPL_DASH_ACC_Z);
+            mhw_base = 2.0f;
+        } else {
+            p_vel = (volatile float *)((uint8_t *)player + UPL_DASH_VEL_X);
+            p_acc = (volatile float *)((uint8_t *)player + UPL_DASH_ACC_X);
+            mhw_base = 1.6f;
+        }
+        float cur_v = *p_vel;
+        if (cur_v < -0.001f || cur_v > 0.001f) {
+            *p_vel = cur_v / mhw_base;
+            *p_acc = (*p_acc) / mhw_base;
+        }
         return;
     }
 
@@ -2032,9 +2054,9 @@ static void detour_exec_command(void *player) {
     } else if (pre_grp == W11_GRP_WEAPON && (pre_act == W11_ACT_DEMON_FLURRY_1 || pre_act == W11_ACT_DEMON_FLURRY_2)) {
         clear_cmd_latch(player);
         return;
-    } else if (is_known_dash_action(pre_grp, pre_act) && g_dbg_anim_frame < 25.0f) {
-        /* Shield Demon Dash from vanilla plcmd cutting recovery early before f25 (417ms);
-         * MHW follow-ups (f18 atk / f22 chain dash / f25 run) are owned by try_world_moveset_pre. */
+    } else if (cslot == 0u && is_known_dash_action(pre_grp, pre_act) && g_dbg_anim_frame < 25.0f) {
+        /* Legacy non-M3 fallback shield before f25; M3 clips are shielded by wdb_mhw_should_shield_vanilla_cmd
+         * using exact MHW FREE_MOVE frames (f22 fwd / f25 side). */
         clear_cmd_latch(player);
         return;
     } else if (is_known_rush_action(pre_grp, pre_act)) {
@@ -2449,7 +2471,7 @@ static void wdb_cfg_reset_defaults(void) {
     g_cfg_show_hud            = false;
     g_cfg_dash_iframe_on      = true;
     g_cfg_dash_iframes        = 10;
-    g_cfg_dash_dist_scale     = 1.15f;
+    g_cfg_dash_dist_scale     = 1.00f;
     g_cfg_dash_stamina_refund = 45.0f;
     g_cfg_dash_recovery_half  = true;
     g_cfg_hitbox_reach_scale  = 2.50f;
@@ -2566,7 +2588,7 @@ static void wdb_cfg_apply(const WdbSavedConfig *src) {
     g_cfg_turn_heavy_max_deg  = wdb_clamp_i32(src->turn_heavy_max_deg, 0, 90);
     g_cfg_turn_spin_deg       = wdb_clamp_i32(src->turn_spin_deg, 0, 45);
     g_cfg_dir_type            = wdb_clamp_i32(src->dir_type, 0, 1);
-    g_cfg_dash_dist_scale     = clampf(src->dash_dist_scale, 1.00f, 3.00f);
+    g_cfg_dash_dist_scale     = clampf(src->dash_dist_scale, 0.60f, 3.00f);
     g_cfg_dash_stamina_refund = clampf(src->dash_stamina_refund, 0.0f, 150.0f);
     g_cfg_hitbox_reach_scale  = clampf(src->hitbox_reach_scale, 1.00f, 6.00f);
     g_cfg_dance_reach_mult    = clampf(src->dance_reach_mult, 1.00f, 2.00f);
@@ -2952,8 +2974,8 @@ FORGE_EXPORT void forge_onImGuiRender(void) {
     cfg_changed |= igCheckbox("鬼人/强化按 A 直接派生小陀螺突进连斩 (0x3B/0x3C)", &g_cfg_world_rush_cancel);
     cfg_changed |= igSliderInt("派生取消窗口微调 (0=原版LMT帧, 负值更早)", &g_cfg_cancel_frame_offset, -10, 10, "%+d LMT帧", 0);
 
-    cfg_changed |= igSliderFloat("鬼人滑步距离倍率 (默认1.15x / 1.50x=回避距离UP)", &g_cfg_dash_dist_scale, 1.00f, 3.00f, "%.2fx", 0);
-    cfg_changed |= igCheckbox("世界原版滑步后摇节奏 (18f出刀/22f连滑/25f自由跑)", &g_cfg_dash_recovery_half);
+    cfg_changed |= igSliderFloat("鬼人滑步距离倍率 (1.00x=世界原版无回距)", &g_cfg_dash_dist_scale, 0.60f, 3.00f, "%.2fx", 0);
+    cfg_changed |= igCheckbox("旧版滑步后摇加速 (仅关闭世界动作重定向时生效)", &g_cfg_dash_recovery_half);
     cfg_changed |= igSliderFloat("全招式攻速整体倍率 (1.00x=世界视频基准)", &g_cfg_motion_speed_mult, 0.80f, 1.30f, "%.2fx", 0);
     cfg_changed |= igSliderFloat("双刀基础攻击距离倍率 (2.50x=全招式翻倍)", &g_cfg_hitbox_reach_scale, 1.00f, 6.00f, "%.2fx", 0);
     cfg_changed |= igSliderFloat("鬼人乱舞额外距离倍率 (1.50x)", &g_cfg_dance_reach_mult, 1.00f, 2.00f, "%.2fx", 0);

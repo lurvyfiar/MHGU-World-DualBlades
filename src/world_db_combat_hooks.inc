@@ -16,6 +16,7 @@
 /* Verified MHGU 1.4.0 offsets relative to main_text (VA = MHGU_MAIN_BASE + OFF) */
 #define OFF_WDB_SET_MOTION_SPEED 0x0053A0F8u /* uCharacter::setMotionSpeed(actor, speed_s0) */
 #define OFF_WDB_SET_MOTION       0x0053A1DCu /* uCharacter::setMotion (target of w11_vt[0xC4] b-thunk, aapcs-vfp) */
+#define OFF_WDB_PRE_FLOOR        0x002E9720u /* uPlayer pre-floor helper (sole caller 0x0049C204, immune to updateFloor mid-hooks) */
 #define OFF_WDB_UPDATE_FLOOR     0x002E846Cu /* floor solver pre-collision */
 #define OFF_WDB_CONTACT_STOP     0x0016DB68u /* hit contact hitstop writer (+0x27AC/+0x27B0) */
 #define OFF_WDB_CAMERA_PREPARE   0x0001D18Cu /* uQuestCamera prepare pass */
@@ -28,6 +29,10 @@
 #define VA_WDB_SET_MOTION        (MHGU_MAIN_BASE + OFF_WDB_SET_MOTION)
 #define OP0_WDB_SET_MOTION       0xE92D4BF0u
 #define OP1_WDB_SET_MOTION       0xE28DB018u
+
+#define VA_WDB_PRE_FLOOR         (MHGU_MAIN_BASE + OFF_WDB_PRE_FLOOR)
+#define OP0_WDB_PRE_FLOOR        0xE92D4830u
+#define OP1_WDB_PRE_FLOOR        0xED2D8B0Au
 
 #define VA_WDB_UPDATE_FLOOR      (MHGU_MAIN_BASE + OFF_WDB_UPDATE_FLOOR)
 #define OP0_WDB_UPDATE_FLOOR     0xE92D4DF0u
@@ -74,12 +79,14 @@ typedef void      (*fn_wdb_set_motion_speed_t)(void *actor, float speed_s0)
 typedef uintptr_t (*fn_wdb_play_layer_t)(void *pl, uint32_t layer, uint32_t motion_id,
                                          uint32_t flags, float blend, float start, float speed)
     __attribute__((pcs("aapcs-vfp")));
+typedef void     (*fn_wdb_pre_floor_t)(void *pl);
 typedef uint32_t (*fn_wdb_update_floor_t)(void *pl, uint32_t b, uint32_t c, uint32_t d);
 typedef void     (*fn_wdb_contact_stop_t)(void *mgr, void *attack);
 typedef void     (*fn_wdb_camera_fn_t)(void *camera);
 
 static fn_wdb_set_motion_speed_t g_orig_set_motion_speed = NULL;
 static fn_wdb_play_layer_t       g_orig_play_layer       = NULL;
+static fn_wdb_pre_floor_t        g_orig_pre_floor        = NULL;
 static fn_wdb_update_floor_t g_orig_update_floor  = NULL;
 static fn_wdb_contact_stop_t g_orig_contact_stop  = NULL;
 static fn_wdb_camera_fn_t    g_orig_cam_prepare   = NULL;
@@ -161,9 +168,86 @@ static uintptr_t detour_play_layer(void *pl, uint32_t layer, uint32_t motion_id,
 }
 
 /* ============================================================================
- * 2. B2: Dynamic mMotionTransRateZ/X Root-Motion Scaling (OFF 0x002E846C)
+ * 2. B2: Dynamic mMotionTransRateZ/X Root-Motion Scaling
+ *    Primary hook:  preFloor (OFF 0x002E9720, sole caller 0x0049C204 right before
+ *                   updateFloor; immune to mid-function interpreter hooks in
+ *                   updateFloor installed by de_serpents / mh4u_de).
+ *    Fallback hook: updateFloor (OFF 0x002E846C); per-frame dedup guarantees
+ *                   exact single-application even when both hooks fire.
  * ============================================================================ */
-static float g_floor_last_frame = -1.0f;
+static void wdb_apply_motion_trans_scale(void *pl) {
+    if (wdb_pos_lock_active(pl)) return;
+    if (!g_cfg_enable || !g_cfg_m3_mot_on || !wdb_active_for(pl)) return;
+
+    uint32_t cslot = wdb_get_active_custom_slot(pl);
+    if (cslot == 0u) return;
+
+    uint16_t mhw = wdb_mhw_from_slot((uint8_t)cslot);
+    const WdbMhwClipDesc *clip = wdb_mhw_find_clip(mhw);
+    bool is_demon_dash = (mhw == 20u || mhw == 21u || mhw == 22u || mhw == 39u);
+    if (!clip || (!g_cfg_world_trans_on && !is_demon_dash)) return;
+
+    float anim_f = get_anim_frame(pl);
+    float min_f = is_demon_dash ? 0.0f : 0.5f;
+    bool new_clip = (g_mhw_rt.floor_last_bind_seq != g_mhw_rt.bind_seq) ||
+                    (g_mhw_rt.floor_last_cslot != cslot);
+    if (anim_f < min_f || (!new_clip && anim_f == g_mhw_rt.floor_last_frame)) return;
+
+    g_mhw_rt.floor_last_frame    = anim_f;
+    g_mhw_rt.floor_last_bind_seq = g_mhw_rt.bind_seq;
+    g_mhw_rt.floor_last_cslot    = cslot;
+
+    float rz = 1.0f, rx = 1.0f;
+    wdb_mhw_eval_trans(clip, anim_f, &rz, &rx);
+    if (is_demon_dash) {
+        /* Authentic MHW no-Evade-Extender baseline from k_wdb_mhw_trans_pool:
+         *   MHW[20] fwd   = 2.00x (430.82 cm), MHW[21/22] side = 1.60x (~320 cm),
+         *   MHW[39] back  = 2.20x (474.41 cm).
+         * Scale ONLY the primary dash axis by user slider so off-axis drift stays 1.0x.
+         * Native Evade Extender vel/acc is pre-divided in detour_w11_demon_dash to avoid
+         * double-stacking. */
+        float slider = clampf(g_cfg_dash_dist_scale, 0.60f, 3.00f);
+        if (mhw == 20u || mhw == 39u) {
+            rz *= slider;
+            rx  = 1.0f;
+        } else {
+            rx *= slider;
+            rz  = 1.0f;
+        }
+    }
+
+    /* Only adjust when clip specifies non-1.0 translation scaling */
+    if (rz < 0.99f || rz > 1.01f || rx < 0.99f || rx > 1.01f) {
+        uint16_t yaw = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_MODEL_YAW);
+        float fx = wdb_sin_u16(yaw);
+        float fz = wdb_sin_u16((uint16_t)(yaw + 16384u));
+        float sx = fz;
+        float sz = -fx;
+
+        float px = *(const volatile float *)((const uint8_t *)pl + UPL_POS_X);
+        float pz = *(const volatile float *)((const uint8_t *)pl + UPL_POS_Z);
+        float ox = *(const volatile float *)((const uint8_t *)pl + UPL_PREV_POS_X);
+        float oz = *(const volatile float *)((const uint8_t *)pl + UPL_PREV_POS_Z);
+        float dx = px - ox;
+        float dz = pz - oz;
+
+        /* Guard against teleport/spawn jumps (>150cm/tick) */
+        if (dx * dx + dz * dz < 150.0f * 150.0f) {
+            float fwd  = dx * fx + dz * fz;
+            float side = dx * sx + dz * sz;
+            float cf   = fwd  * (rz - 1.0f);
+            float cs   = side * (rx - 1.0f);
+            *(volatile float *)((uint8_t *)pl + UPL_POS_X) = px + cf * fx + cs * sx;
+            *(volatile float *)((uint8_t *)pl + UPL_POS_Z) = pz + cf * fz + cs * sz;
+            g_mhw_rt.floor_trans_count++;
+        }
+    }
+}
+
+static void detour_pre_floor(void *pl) {
+    g_orig_pre_floor(pl);
+    wdb_apply_motion_trans_scale(pl);
+}
 
 static uint32_t detour_update_floor(void *pl, uint32_t b, uint32_t c, uint32_t d) {
     if (wdb_pos_lock_active(pl)) {
@@ -178,71 +262,7 @@ static uint32_t detour_update_floor(void *pl, uint32_t b, uint32_t c, uint32_t d
         *(volatile uint32_t *)((uint8_t *)pl + 0x48u) = s3;
         return ret;
     }
-    if (g_cfg_enable && g_cfg_m3_mot_on && wdb_active_for(pl)) {
-        uint32_t cslot = wdb_get_active_custom_slot(pl);
-        if (cslot != 0u) {
-            uint16_t mhw = wdb_mhw_from_slot((uint8_t)cslot);
-            const WdbMhwClipDesc *clip = wdb_mhw_find_clip(mhw);
-            bool is_demon_dash = (mhw == 20u || mhw == 21u || mhw == 22u || mhw == 39u);
-            if (clip && (g_cfg_world_trans_on || is_demon_dash)) {
-                float anim_f = get_anim_frame(pl);
-                if (anim_f >= 0.5f && anim_f != g_floor_last_frame) {
-                    g_floor_last_frame = anim_f;
-                    float rz = 1.0f, rx = 1.0f;
-                    wdb_mhw_eval_trans(clip, anim_f, &rz, &rx);
-                    if (is_demon_dash) {
-                        /* Calibrate raw MHW[20/21/22/39] LMT root motion to exact vanilla MHGU w11[20/21/22]:
-                         *   w11[20] fwd   = +259.6 cm vs MHW[20] +215.41 cm -> 1.20514x
-                         *   w11[21] left  = +233.3 cm vs MHW[21] +200.18 cm -> 1.16545x
-                         *   w11[22] right = -233.2 cm vs MHW[22] -197.32 cm -> 1.18184x
-                         *   MHW[39] back  = -215.64 cm matched to 259.6 cm  -> 1.20386x
-                         * At slider 1.00x this matches vanilla MHGU Demon Dash; native Evade Extender
-                         * stays untouched in detour_w11_demon_dash and scales cleanly on top. */
-                        float base_z = 1.0f;
-                        float base_x = 1.0f;
-                        if (mhw == 20u) {
-                            base_z = 1.20514f;
-                        } else if (mhw == 21u) {
-                            base_x = 1.16545f;
-                        } else if (mhw == 22u) {
-                            base_x = 1.18184f;
-                        } else if (mhw == 39u) {
-                            base_z = 1.20386f;
-                        }
-                        float slider = clampf(g_cfg_dash_dist_scale, 1.0f, 3.0f);
-                        rz = base_z * slider;
-                        rx = base_x * slider;
-                    }
-                    /* Only adjust when clip specifies non-1.0 translation scaling */
-                    if (rz < 0.99f || rz > 1.01f || rx < 0.99f || rx > 1.01f) {
-                        uint16_t yaw = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_MODEL_YAW);
-                        float fx = wdb_sin_u16(yaw);
-                        float fz = wdb_sin_u16((uint16_t)(yaw + 16384u));
-                        float sx = fz;
-                        float sz = -fx;
-
-                        float px = *(const volatile float *)((const uint8_t *)pl + UPL_POS_X);
-                        float pz = *(const volatile float *)((const uint8_t *)pl + UPL_POS_Z);
-                        float ox = *(const volatile float *)((const uint8_t *)pl + UPL_PREV_POS_X);
-                        float oz = *(const volatile float *)((const uint8_t *)pl + UPL_PREV_POS_Z);
-                        float dx = px - ox;
-                        float dz = pz - oz;
-
-                        /* Guard against teleport/spawn jumps (>150cm/tick) */
-                        if (dx * dx + dz * dz < 150.0f * 150.0f) {
-                            float fwd  = dx * fx + dz * fz;
-                            float side = dx * sx + dz * sz;
-                            float cf   = fwd  * (rz - 1.0f);
-                            float cs   = side * (rx - 1.0f);
-                            *(volatile float *)((uint8_t *)pl + UPL_POS_X) = px + cf * fx + cs * sx;
-                            *(volatile float *)((uint8_t *)pl + UPL_POS_Z) = pz + cf * fz + cs * sz;
-                            g_mhw_rt.floor_trans_count++;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    wdb_apply_motion_trans_scale(pl);
     return g_orig_update_floor(pl, b, c, d);
 }
 
@@ -660,9 +680,13 @@ static void wdb_combat_hooks_install(void) {
     g_hook_play_layer_ok = install_checked_hook(
         "playLayer", VA_WDB_SET_MOTION, OP0_WDB_SET_MOTION, OP1_WDB_SET_MOTION,
         (void *)detour_play_layer, (void **)&g_orig_play_layer);
-    g_hook_floor_ok = install_checked_hook(
+    bool pre_ok = install_checked_hook(
+        "preFloor", VA_WDB_PRE_FLOOR, OP0_WDB_PRE_FLOOR, OP1_WDB_PRE_FLOOR,
+        (void *)detour_pre_floor, (void **)&g_orig_pre_floor);
+    bool upd_ok = install_checked_hook(
         "updateFloor", VA_WDB_UPDATE_FLOOR, OP0_WDB_UPDATE_FLOOR, OP1_WDB_UPDATE_FLOOR,
         (void *)detour_update_floor, (void **)&g_orig_update_floor);
+    g_hook_floor_ok = pre_ok || upd_ok;
     g_hook_contact_ok = install_checked_hook(
         "contactStop", VA_WDB_CONTACT_STOP, OP0_WDB_CONTACT_STOP, OP1_WDB_CONTACT_STOP,
         (void *)detour_contact_stop, (void **)&g_orig_contact_stop);

@@ -26,6 +26,9 @@ typedef struct WdbMhwRuntime {
     uint8_t  mbd_applied_gen;      /* Reserved */
     uint32_t bind_seq;             /* Incremented on every new MHW clip bind */
     float    last_anim_f;          /* Previous logic frame's LMT anim_f */
+    float    floor_last_frame;     /* Last scaled LMT anim_f in detour_update_floor */
+    uint32_t floor_last_bind_seq;  /* bind_seq of last floor scaling tick */
+    uint32_t floor_last_cslot;     /* cslot of last floor scaling tick */
     uint32_t sfx_cursor;           /* E1: next index into clip's k_wdb_mhw_sfx_pool */
     uint32_t vfx_cursor;           /* E2: next index into clip's k_wdb_mhw_vfx_pool */
     uint32_t last_vis_flags;       /* E2: edge tracker for PlMotionVisual.mFlag */
@@ -57,7 +60,7 @@ typedef struct WdbMhwRuntime {
 static WdbMhwRuntime g_mhw_rt = {
     0u, 0u, 0u, 0u, 0u, 0u, 0u,
     0u, 0xFFu, 0u, 0xFFu,
-    { 0xFFu, 0xFFu }, 0xFFu, 0u, 0u, -1.0f,
+    { 0xFFu, 0xFFu }, 0xFFu, 0u, 0u, -1.0f, -1.0f, 0xFFFFFFFFu, 0u,
     0u, 0u, 0u, 0xFFu, 0xFFu, 0u,
     0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
     0u, 0u, 0u, 0u, 0u, 0u
@@ -98,8 +101,11 @@ static void wdb_mhw_reset_runtime(void *pl) {
     g_mhw_rt.hit_atk_hand[0]   = 0xFFu;
     g_mhw_rt.hit_atk_hand[1]   = 0xFFu;
     g_mhw_rt.pending_atk_idx   = 0xFFu;
-    g_mhw_rt.mbd_applied_gen   = 0u;
-    g_mhw_rt.last_anim_f       = -1.0f;
+    g_mhw_rt.mbd_applied_gen     = 0u;
+    g_mhw_rt.last_anim_f         = -1.0f;
+    g_mhw_rt.floor_last_frame    = -1.0f;
+    g_mhw_rt.floor_last_bind_seq = 0xFFFFFFFFu;
+    g_mhw_rt.floor_last_cslot    = 0u;
     g_mhw_rt.sfx_cursor        = 0u;
     g_mhw_rt.vfx_cursor        = 0u;
     g_mhw_rt.last_vis_flags    = 0u;
@@ -412,12 +418,23 @@ static bool wdb_mhw_dispatch_clip(void *pl, uint8_t target_fsm_id, uint16_t grp,
     if (mhw_slot == 111u) cd = 8u;
 
     if (dispatch_world_action(pl, grp, act, 0u, cd)) {
-        g_mhw_rt.prev_mhw_slot     = prev_mhw;
-        g_mhw_rt.cur_mhw_slot      = mhw_slot;
-        g_mhw_rt.cur_fsm_id        = target_fsm_id;
-        g_mhw_rt.mbd_applied_gen   = 0u;
+        g_mhw_rt.prev_mhw_slot       = prev_mhw;
+        g_mhw_rt.cur_mhw_slot        = mhw_slot;
+        g_mhw_rt.cur_fsm_id          = target_fsm_id;
+        g_mhw_rt.mbd_applied_gen     = 0u;
         g_mhw_rt.bind_seq++;
-        g_mhw_rt.last_anim_f       = -1.0f;
+        g_mhw_rt.last_anim_f         = -1.0f;
+        g_mhw_rt.floor_last_frame    = -1.0f;
+        g_mhw_rt.floor_last_bind_seq = 0xFFFFFFFFu;
+        /* Forward / Back-stick Demon Dash (MHW[20]): snap model & target yaw to tilted stick */
+        if (target_fsm_id == 35u && mhw_slot == 20u && g_fn_get_stick_yaw) {
+            uint16_t stick_mag = *(const volatile uint16_t *)((const uint8_t *)pl + UPL_STICK_MAG);
+            if (stick_mag >= 0x32u) {
+                uint16_t dash_yaw = (uint16_t)(g_fn_get_stick_yaw(pl) & 0xFFFFu);
+                *(volatile uint32_t *)((uint8_t *)pl + UPL_MODEL_YAW)  = (uint32_t)dash_yaw;
+                *(volatile uint32_t *)((uint8_t *)pl + UPL_TARGET_YAW) = (uint32_t)dash_yaw;
+            }
+        }
         g_mhw_rt.sfx_cursor        = 0u;
         g_mhw_rt.vfx_cursor        = 0u;
         g_mhw_rt.last_vis_flags    = 0u;
